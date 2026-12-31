@@ -146,7 +146,7 @@ architecture arch of cpu is
    signal stallNew4                    : std_logic := '0';
                
    signal stall1                       : std_logic := '0';
-   signal stall2                       : std_logic := '0';
+   signal stall2                       : std_logic := '0'; -- wait one clock cycle for registered operands
    signal stall3                       : std_logic := '0';
    signal stall4                       : std_logic := '0';
    signal stall                        : unsigned(4 downto 0) := (others => '0');
@@ -194,6 +194,17 @@ architecture arch of cpu is
    signal hi_2                         : unsigned(63 downto 0) := (others => '0');
    signal lo_2                         : unsigned(63 downto 0) := (others => '0');
 -- synthesis translate_on
+   
+   signal decSlow1                     : std_logic;
+   signal decSlow2                     : std_logic;
+   signal decOperandWait               : std_logic;
+   signal decodeOperandsFixed          : std_logic := '0';
+   signal decodeAluImm                 : std_logic := '0';
+   signal decodeAluSub                 : std_logic := '0';
+   signal decodeAluSigned              : std_logic := '0';
+   signal decodeResultAlu              : std_logic := '0';
+   signal decodeResultAlu32            : std_logic := '0';
+   signal decodeResultLess             : std_logic := '0';
    
    signal value1                       : unsigned(63 downto 0) := (others => '0');
    signal value2                       : unsigned(63 downto 0) := (others => '0');
@@ -307,15 +318,6 @@ architecture arch of cpu is
    signal decodeTLBWR                  : std_logic := '0';
    signal decodeTLBP                   : std_logic := '0';
    
-   type t_decodeBitFuncType is
-   (
-      BITFUNC_SIGNED,
-      BITFUNC_UNSIGNED,
-      BITFUNC_IMM_SIGNED,
-      BITFUNC_IMM_UNSIGNED,
-      BITFUNC_SC
-   );
-   signal decodeBitFuncType : t_decodeBitFuncType;    
 
    type t_decodeBranchType is
    (
@@ -434,10 +436,11 @@ architecture arch of cpu is
    signal decFPUForwardUse             : std_logic;
             
    -- stage 3   
-   signal value2_muxedSigned           : unsigned(63 downto 0);
    signal value2_muxedLogical          : unsigned(63 downto 0);
-   signal calcResult_add               : unsigned(63 downto 0);
-   signal calcResult_sub               : unsigned(63 downto 0);
+   signal calcResult_alu               : unsigned(63 downto 0);
+   signal calcResult_lesser            : std_logic;
+   signal calcCheck_add                : unsigned(63 downto 0);
+   signal calcCheck_sub                : unsigned(63 downto 0);
    signal calcResult_and               : unsigned(63 downto 0);
    signal calcResult_or                : unsigned(63 downto 0);
    signal calcResult_xor               : unsigned(63 downto 0);
@@ -449,7 +452,6 @@ architecture arch of cpu is
    signal calcResult_lesserIMMSigned   : std_logic;
    signal calcResult_lesserIMMUnsigned : std_logic;
    signal calcResult_equal             : std_logic;
-   signal calcResult_bit               : unsigned(63 downto 0);
    
    signal executeShamt                 : unsigned(5 downto 0);
    signal shiftValue                   : signed(64 downto 0);
@@ -637,6 +639,9 @@ architecture arch of cpu is
    signal read4_cop1_target            : unsigned(4 downto 0);
    signal read4_useLoadType            : CPU_LOADTYPE;
    signal read4_useTarget              : unsigned(4 downto 0);
+   signal writeback_loadActive         : std_logic;
+   signal writeback_loadCached         : std_logic;
+   signal writebackDataNew             : unsigned(63 downto 0);
    
    -- Cache
    signal DATACACHEON_intern           : std_logic := '0';
@@ -1275,6 +1280,44 @@ begin
    decRD         <= opcodeCacheMuxed(15 downto 11);
    decTarget     <= opcodeCacheMuxed(20 downto 16) when (opcodeCacheMuxed(31 downto 26) > 0) else opcodeCacheMuxed(15 downto 11);                  
 
+   -- Only simple calculations (add, sub, logic, set less than) and store data use the result of the previous instruction directly.
+   -- All others (branch, memory address, shift, mult/div, overflow, trap) use only the registers decodeValue1/2 -> better timing
+   -- If one of these depends on the previous instruction, stall2 is used for one additional clock cycle to update these registers.
+   process (all)
+      variable op    : integer range 0 to 63;
+      variable funct : integer range 0 to 63;
+   begin
+   
+      op       := to_integer(decOP);
+      funct    := to_integer(decFunct);
+      decSlow1 <= '0';
+      decSlow2 <= '0';
+      
+      case (op) is
+         when 16#00# =>
+            case (funct) is
+               when 16#00# | 16#02# | 16#03# | 16#38# to 16#3F# => decSlow2 <= '1';                   -- shift with immidiate amount
+               when 16#08# | 16#09# | 16#11# | 16#13#           => decSlow1 <= '1';                   -- JR, JALR, MTHI, MTLO
+               when 16#04# | 16#06# | 16#07# | 16#14# | 16#16# | 16#17# => decSlow1 <= '1'; decSlow2 <= '1'; -- shift with register amount
+               when 16#18# to 16#1F# | 16#30# to 16#37#         => decSlow1 <= '1'; decSlow2 <= '1';  -- mult/div, traps
+               when 16#20# | 16#22# | 16#2C# | 16#2E#           => decSlow1 <= '1'; decSlow2 <= '1';  -- add/sub with overflow exception
+               when others => null;
+            end case;
+         when 16#04# | 16#05# | 16#14# | 16#15#                 => decSlow1 <= '1'; decSlow2 <= '1';  -- BEQ, BNE
+         when 16#01# | 16#06# | 16#07# | 16#16# | 16#17#        => decSlow1 <= '1';                   -- other branches, traps with immidiate
+         when 16#08# | 16#18#                                   => decSlow1 <= '1';                   -- ADDI, DADDI
+         when 16#1A# | 16#1B# | 16#20# to 16#3F#                => decSlow1 <= '1';                   -- load/store/cache address
+         when 16#11#                                            => decSlow2 <= '1';                   -- transfer to FPU
+         when others => null;
+      end case;
+      
+   end process;
+   
+   decOperandWait <= '0' when (decodeResultWriteEnable = '0' and (decodeMemReadEnable = '0' or decodeCOP1ReadEnable = '1')) else
+                     '1' when (decSlow1 = '1' and decSource1 > 0 and decodeTarget = decSource1) else
+                     '1' when (decSlow2 = '1' and decSource2 > 0 and decodeTarget = decSource2) else
+                     '0';
+
    process (opcodeCacheMuxed, fpuRegMode, decOP)
    begin
       decFPUSource1 <= opcodeCacheMuxed(15 downto 11);
@@ -1318,7 +1361,8 @@ begin
          
             if (stall = 0) then
             
-               decodeNew <= '0';
+               decodeNew           <= '0';
+               decodeOperandsFixed <= '0';
             
                if (exception = '1') then
                
@@ -1327,6 +1371,7 @@ begin
                elsif (fetchReady = '1') then
                
                   decodeNew        <= '1'; 
+                  stall2           <= decOperandWait;
                
                   pcOld1           <= pcOld0;
                   opcode1          <= opcodeCacheMuxed;
@@ -1343,12 +1388,16 @@ begin
                   
                   -- operand fetching
                   decodeValue1     <= unsigned(regs1_q_b);
-                  if (decSource1 > 0 and writebackTarget = decSource1 and writebackWriteEnable = '1') then 
+                  if (decSource1 > 0 and executeNew = '1' and resultTarget = decSource1 and resultWriteEnable = '1') then 
+                     decodeValue1 <= resultData; -- newer than writebackData
+                  elsif (decSource1 > 0 and writebackTarget = decSource1 and writebackWriteEnable = '1') then 
                      decodeValue1 <= writebackData;
                   end if;
                   
                   decodeValue2     <= unsigned(regs2_q_b);
-                  if (decSource2 > 0 and writebackTarget = decSource2 and writebackWriteEnable = '1') then 
+                  if (decSource2 > 0 and executeNew = '1' and resultTarget = decSource2 and resultWriteEnable = '1') then 
+                     decodeValue2 <= resultData; -- newer than writebackData
+                  elsif (decSource2 > 0 and writebackTarget = decSource2 and writebackWriteEnable = '1') then 
                      decodeValue2 <= writebackData;
                   end if;
                   
@@ -1372,6 +1421,42 @@ begin
                   -- decoding default
                   decodeResultWriteEnable <= '0';
                   decodeUseImmidateValue2 <= '0';
+                  
+                  -- adder is used for ADD, SUB and SLT
+                  decodeAluImm            <= '0';
+                  decodeAluSub            <= '0';
+                  decodeAluSigned         <= '0';
+                  decodeResultAlu         <= '0';
+                  decodeResultAlu32       <= '0';
+                  decodeResultLess        <= '0';
+                  if (decOP = 0) then
+                     if (decFunct(5 downto 4) = "10") then
+                        decodeAluSub      <= decFunct(1);
+                        decodeAluSigned   <= not decFunct(0);
+                        if (decFunct(2) = '0' and decFunct(3) = '0') then -- ADD, ADDU, SUB, SUBU
+                           decodeResultAlu   <= '1';
+                           decodeResultAlu32 <= '1';
+                        end if;
+                        if (decFunct(3 downto 2) = "11") then -- DADD, DADDU, DSUB, DSUBU
+                           decodeResultAlu   <= '1';
+                        end if;
+                        if (decFunct(3 downto 1) = "101") then -- SLT, SLTU
+                           decodeResultLess  <= '1';
+                        end if;
+                     end if;
+                  else
+                     decodeAluImm         <= '1';
+                     decodeAluSigned      <= not decOP(0);
+                     if (decOP(5 downto 1) = "00100" or decOP(5 downto 1) = "01100") then -- ADDI, ADDIU, DADDI, DADDIU
+                        decodeResultAlu      <= '1';
+                        decodeResultAlu32    <= not decOP(4);
+                     end if;
+                     if (decOP(5 downto 1) = "00101") then -- SLTI, SLTIU
+                        decodeAluSub         <= '1';
+                        decodeResultLess     <= '1';
+                     end if;
+                  end if;
+                  
                   decodeShiftSigned       <= '0';
                   decodeShift32           <= '0';
                   decodeResult32          <= '0';
@@ -1583,12 +1668,10 @@ begin
                            when 16#2A# => -- SLT
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_BIT;
-                              decodeBitFuncType       <= BITFUNC_SIGNED;
                            
                            when 16#2B# => -- SLTU
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_BIT;
-                              decodeBitFuncType       <= BITFUNC_UNSIGNED;
                               
                            when 16#2C# => -- DADD 
                               decodeResultWriteEnable <= '1';
@@ -1761,12 +1844,10 @@ begin
                      when 16#0A# => -- SLTI
                         decodeResultWriteEnable <= '1';
                         decodeResultMux         <= RESULTMUX_BIT;
-                        decodeBitFuncType       <= BITFUNC_IMM_SIGNED;   
                         
                      when 16#0B# => -- SLTIU
                         decodeResultWriteEnable <= '1';
                         decodeResultMux         <= RESULTMUX_BIT;
-                        decodeBitFuncType       <= BITFUNC_IMM_UNSIGNED; 
                         
                      when 16#0C# => -- ANDI
                         decodeResultWriteEnable <= '1';
@@ -2064,7 +2145,6 @@ begin
                      when 16#38# => -- SC
                         decodeResultWriteEnable <= '1';
                         decodeResultMux         <= RESULTMUX_BIT;
-                        decodeBitFuncType       <= BITFUNC_SC;
                         decodeMemWriteLL        <= '1';
                         decodeResetLL           <= '1';
                         decodeMemWriteType      <= MEMWRITETYPE_WORD;
@@ -2094,7 +2174,6 @@ begin
                      when 16#3C# => -- SCD 
                         decodeResultWriteEnable <= '1';
                         decodeResultMux         <= RESULTMUX_BIT;
-                        decodeBitFuncType       <= BITFUNC_SC;
                         decodeMemWriteLL        <= '1';
                         decodeResetLL           <= '1';
                         decodeMem64Bit          <= '1';
@@ -2140,8 +2219,18 @@ begin
             else
                
                -- operand forwarding in stall
-               if (decodeSource1 > 0 and writebackTarget = decodeSource1 and writebackWriteEnable = '1') then decodeValue1 <= writebackData; end if;
-               if (decodeSource2 > 0 and writebackTarget = decodeSource2 and writebackWriteEnable = '1') then decodeValue2 <= writebackData; end if;
+               if (decodeOperandsFixed = '0') then
+                  if (decodeSource1 > 0 and writebackTarget = decodeSource1 and writebackWriteEnable = '1') then decodeValue1 <= writebackData; end if;
+                  if (decodeSource2 > 0 and writebackTarget = decodeSource2 and writebackWriteEnable = '1') then decodeValue2 <= writebackData; end if;
+               end if;
+               
+               -- result of previous instruction is available -> take over
+               if (stall2 = '1' and stall3 = '0' and stall4 = '0') then
+                  stall2              <= '0';
+                  decodeOperandsFixed <= '1';
+                  decodeValue1        <= value1;
+                  decodeValue2        <= value2;
+               end if;
       
                if (unsigned(FPUregs_address_a) = decodeFPUSource1 and FPUregs_wren_a(1) = '1') then decodeFPUValue1(63 downto 32) <= unsigned(FPUregs_data_a(63 downto 32)); end if;
                if (unsigned(FPUregs_address_a) = decodeFPUSource1 and FPUregs_wren_a(0) = '1') then decodeFPUValue1(31 downto  0) <= unsigned(FPUregs_data_a(31 downto  0)); end if;
@@ -2169,29 +2258,54 @@ begin
              writebackData when (writebackForwardValue2 = '1') else 
              decodeValue2;
    
-   ---------------------- Adder ------------------
-   value2_muxedSigned <= unsigned(resize(signed(decodeImmData), 64)) when (decodeUseImmidateValue2) else value2;
-   calcResult_add     <= value1 + value2_muxedSigned;
+   ---------------------- Adder for ADD, SUB, SLT ------------------
+   process (all)
+      variable add1  : unsigned(64 downto 0);
+      variable add2  : unsigned(64 downto 0);
+      variable sum   : unsigned(65 downto 0);
+   begin
+      add1 := (value1(63) and decodeAluSigned) & value1;
+      if (decodeAluImm = '1') then
+         add2 := (decodeImmData(15) and decodeAluSigned) & unsigned(resize(signed(decodeImmData), 64));
+      else
+         add2 := (value2(63) and decodeAluSigned) & value2;
+      end if;
+      if (decodeAluSub = '1') then
+         add2 := not add2;
+      end if;
+      sum := (add1 & '1') + (add2 & decodeAluSub); -- lowest bit is carry in
+      
+      calcResult_alu    <= sum(64 downto 1);
+      calcResult_lesser <= sum(65);
+   end process;
    
-   calcMemAddr        <= value1 + unsigned(resize(signed(decodeImmData), 64));
+   -- memory address
+   calcMemAddr        <= decodeValue1 + unsigned(resize(signed(decodeImmData), 64));
+   
+   -- overflow and trap checks
+   calcCheck_add      <= decodeValue1 + decodeValue2;
+   calcCheck_sub      <= decodeValue1 - decodeValue2;
+   
+   calcResult_lesserSigned      <= '1' when (signed(decodeValue1) < signed(decodeValue2)) else '0'; 
+   calcResult_lesserUnsigned    <= '1' when (decodeValue1 < decodeValue2) else '0';    
+   calcResult_lesserIMMSigned   <= '1' when (signed(decodeValue1) < resize(signed(decodeImmData), 64)) else '0'; 
+   calcResult_lesserIMMUnsigned <= '1' when (decodeValue1 < unsigned(resize(signed(decodeImmData), 64))) else '0'; 
+   calcResult_equal             <= '1' when (signed(decodeValue1) = resize(signed(decodeImmData), 64)) else '0'; 
    
    ---------------------- Shifter ------------------
    -- multiplex immidiate and register based shift amount, so both types can use the same shifters
-   executeShamt <= decodeShamt              when (decodeShiftAmountType = "00") else
-                   '0' & value1(4 downto 0) when (decodeShiftAmountType = "01") else
-                   value1(5 downto 0);
+   executeShamt <= decodeShamt                    when (decodeShiftAmountType = "00") else
+                   '0' & decodeValue1(4 downto 0) when (decodeShiftAmountType = "01") else
+                   decodeValue1(5 downto 0);
    
    -- multiplex high bit of rightshift so arithmetic shift can be reused for logical shift
-   shiftValue(31 downto 0)  <= signed(value2(31 downto 0));
-   shiftValue(63 downto 32) <= (others => '0') when (decodeShift32 = '1') else signed(value2(63 downto 32));
-   shiftValue(64) <= value2(63) when (decodeShiftSigned = '1') else '0';
+   shiftValue(31 downto 0)  <= signed(decodeValue2(31 downto 0));
+   shiftValue(63 downto 32) <= (others => '0') when (decodeShift32 = '1') else signed(decodeValue2(63 downto 32));
+   shiftValue(64) <= decodeValue2(63) when (decodeShiftSigned = '1') else '0';
 
-   calcResult_shiftL <= value2 sll to_integer(executeShamt);
+   calcResult_shiftL <= decodeValue2 sll to_integer(executeShamt);
    calcResult_shiftR <= resize(unsigned(shift_right(shiftValue,to_integer(executeShamt))), 64);  
 
-   ---------------------- Sub ------------------
-   calcResult_sub    <= value1 - value2;
-   
    ---------------------- logical calcs ------------------
    value2_muxedLogical <= x"000000000000" & decodeImmData when (decodeUseImmidateValue2) else value2;
    
@@ -2200,21 +2314,6 @@ begin
    calcResult_xor    <= value1 xor value2_muxedLogical;
    calcResult_nor    <= value1 nor value2;
 
-   ---------------------- bit functions ------------------
-   
-   calcResult_lesserSigned      <= '1' when (signed(value1) < signed(value2)) else '0'; 
-   calcResult_lesserUnsigned    <= '1' when (value1 < value2) else '0';    
-   calcResult_lesserIMMSigned   <= '1' when (signed(value1) < resize(signed(decodeImmData), 64)) else '0'; 
-   calcResult_lesserIMMUnsigned <= '1' when (value1 < unsigned(resize(signed(decodeImmData), 64))) else '0'; 
-   calcResult_equal             <= '1' when (signed(value1) = resize(signed(decodeImmData), 64)) else '0'; 
-   
-   calcResult_bit(63 downto 1) <= (others => '0');
-   calcResult_bit(0) <= calcResult_lesserSigned       when (decodeBitFuncType = BITFUNC_SIGNED) else
-                        calcResult_lesserUnSigned     when (decodeBitFuncType = BITFUNC_UNSIGNED) else
-                        calcResult_lesserIMMSigned    when (decodeBitFuncType = BITFUNC_IMM_SIGNED) else
-                        calcResult_lesserIMMUnsigned  when (decodeBitFuncType = BITFUNC_IMM_UNSIGNED) else
-                        llBit;
-   
    ---------------------- branching ------------------
    --PCnext       <= PC + 4;
    --PCnextBranch <= pcOld0 + unsigned((resize(signed(decodeImmData), 62) & "00"));
@@ -2222,9 +2321,9 @@ begin
    PCnext       <= PC(63 downto 29) & (PC(28 downto 0) + 4);
    PCnextBranch <= pcOld0(63 downto 29) & (pcOld0(28 downto 0) + unsigned((resize(signed(decodeImmData), 27) & "00")));
    
-   cmpEqual    <= '1' when (value1 = value2) else '0';
-   cmpNegative <= value1(63);
-   cmpZero     <= '1' when (value1 = 0) else '0';
+   cmpEqual    <= '1' when (decodeValue1 = decodeValue2) else '0';
+   cmpNegative <= decodeValue1(63);
+   cmpZero     <= '1' when (decodeValue1 = 0) else '0';
    
    -- use two nextaddress/branch paths with 2 tag rams, so different paths can be calculated in parallel to improve timing
    
@@ -2240,7 +2339,7 @@ begin
    
    FetchAddr1 <= exceptionPC                                    when (exception = '1' or exceptionStage1 = '1') else
                  PCnext                                         when (executeIgnoreNext = '1' or decodeNew = '0') else
-                 value1                                         when (decodeBranchType = BRANCH_ALWAYS_REG) else
+                 decodeValue1                                   when (decodeBranchType = BRANCH_ALWAYS_REG) else
                  pcOld0(63 downto 28) & decodeJumpTarget & "00" when (decodeBranchType = BRANCH_JUMPIMM) else
                  eretPC                                         when (decodeBranchType = BRANCH_ERET) else
                  PCnext;
@@ -2275,23 +2374,36 @@ begin
                          '0';
 
    ---------------------- result muxing ------------------
+   -- adder result has the longest path and is only added in the last step
    resultDataMuxed <= calcResult_shiftL when (decodeResultMux = RESULTMUX_SHIFTLEFT)  else
                       calcResult_shiftR when (decodeResultMux = RESULTMUX_SHIFTRIGHT) else
-                      calcResult_add    when (decodeResultMux = RESULTMUX_ADD)        else
                       PCnext            when (decodeResultMux = RESULTMUX_PC)         else
                       HI                when (decodeResultMux = RESULTMUX_HI)         else
                       LO                when (decodeResultMux = RESULTMUX_LO)         else
-                      calcResult_sub    when (decodeResultMux = RESULTMUX_SUB)        else
                       calcResult_and    when (decodeResultMux = RESULTMUX_AND)        else
                       calcResult_or     when (decodeResultMux = RESULTMUX_OR )        else
                       calcResult_xor    when (decodeResultMux = RESULTMUX_XOR)        else
                       calcResult_nor    when (decodeResultMux = RESULTMUX_NOR)        else
-                      calcResult_bit    when (decodeResultMux = RESULTMUX_BIT)        else
+                      63x"0" & llBit    when (decodeResultMux = RESULTMUX_BIT)        else -- SC/SCD, set less than uses the adder
                       FPU_TransferData  when (decodeResultMux = RESULTMUX_FPU)        else
                       unsigned(resize(signed(decodeImmData) & x"0000", 64)); -- (decodeResultMux = RESULTMUX_LUI);
                       
-   resultDataMuxed64(31 downto 0) <= resultDataMuxed(31 downto 0);
-   resultDataMuxed64(63 downto 32) <= (others => resultDataMuxed(31)) when decodeResult32 else resultDataMuxed(63 downto 32);
+   process (all)
+   begin
+      if (decodeResultAlu = '1') then
+         resultDataMuxed64 <= calcResult_alu;
+         if (decodeResultAlu32 = '1') then
+            resultDataMuxed64(63 downto 32) <= (others => calcResult_alu(31));
+         end if;
+      elsif (decodeResultLess = '1') then
+         resultDataMuxed64 <= 63x"0" & calcResult_lesser;
+      else
+         resultDataMuxed64 <= resultDataMuxed;
+         if (decodeResult32 = '1') then
+            resultDataMuxed64(63 downto 32) <= (others => resultDataMuxed(31));
+         end if;
+      end if;
+   end process;
 
    ---------------------- exceptions ------------------
    exceptionCode_3  <= decodeExcCode;
@@ -2301,21 +2413,21 @@ begin
                       '1' when (decodeExcType = EXCTYPE_ADDRW   and calcMemAddr(1 downto 0) > 0) else
                       '1' when (decodeExcType = EXCTYPE_ADDRD   and calcMemAddr(2 downto 0) > 0) else
                       -- 2 below should use calcMemAddr to allow inter cycle wraparound, but we can't do that due to timing closure
-                      '1' when (bit64region = '0' and value1(63 downto 32) = x"FFFFFFFF" and value1(31) = '0') else 
-                      '1' when (bit64region = '0' and value1(63 downto 32) = x"00000000" and value1(31) = '1') else
+                      '1' when (bit64region = '0' and decodeValue1(63 downto 32) = x"FFFFFFFF" and decodeValue1(31) = '0') else 
+                      '1' when (bit64region = '0' and decodeValue1(63 downto 32) = x"00000000" and decodeValue1(31) = '1') else
                       '1' when (region_unused = '1') else
                       '0';
    
    exceptionNew3  <= '0' when (exception = '1' or stall > 0 or executeIgnoreNext = '1' or decodeNew = '0') else
                      '1' when (EXEExceptionMem = '1' and (decodeMemReadEnable = '1' or decodeMemWriteEnable = '1')) else
                      '1' when (decodeExcType = EXCTYPE_DECODE) else
-                     '1' when (decodeExcType = EXCTYPE_PC      and value1(1 downto 0) > 0) else
-                     '1' when (decodeExcType = EXCTYPE_ADD     and (((calcResult_add(31) xor value1(31)) and (calcResult_add(31) xor value2(31))) = '1')) else
-                     '1' when (decodeExcType = EXCTYPE_DADD    and (((calcResult_add(63) xor value1(63)) and (calcResult_add(63) xor value2(63))) = '1')) else
-                     '1' when (decodeExcType = EXCTYPE_ADDI    and (((calcResult_add(31) xor value1(31)) and (calcResult_add(31) xor decodeImmData(15))) = '1')) else
-                     '1' when (decodeExcType = EXCTYPE_DADDI   and (((calcResult_add(63) xor value1(63)) and (calcResult_add(63) xor decodeImmData(15))) = '1')) else
-                     '1' when (decodeExcType = EXCTYPE_SUB     and (((calcResult_sub(31) xor value1(31)) and (value1(31) xor value2(31))) = '1')) else
-                     '1' when (decodeExcType = EXCTYPE_DSUB    and (((calcResult_sub(63) xor value1(63)) and (value1(63) xor value2(63))) = '1')) else
+                     '1' when (decodeExcType = EXCTYPE_PC      and decodeValue1(1 downto 0) > 0) else
+                     '1' when (decodeExcType = EXCTYPE_ADD     and (((calcCheck_add(31) xor decodeValue1(31)) and (calcCheck_add(31) xor decodeValue2(31))) = '1')) else
+                     '1' when (decodeExcType = EXCTYPE_DADD    and (((calcCheck_add(63) xor decodeValue1(63)) and (calcCheck_add(63) xor decodeValue2(63))) = '1')) else
+                     '1' when (decodeExcType = EXCTYPE_ADDI    and (((calcMemAddr(31) xor decodeValue1(31)) and (calcMemAddr(31) xor decodeImmData(15))) = '1')) else
+                     '1' when (decodeExcType = EXCTYPE_DADDI   and (((calcMemAddr(63) xor decodeValue1(63)) and (calcMemAddr(63) xor decodeImmData(15))) = '1')) else
+                     '1' when (decodeExcType = EXCTYPE_SUB     and (((calcCheck_sub(31) xor decodeValue1(31)) and (decodeValue1(31) xor decodeValue2(31))) = '1')) else
+                     '1' when (decodeExcType = EXCTYPE_DSUB    and (((calcCheck_sub(63) xor decodeValue1(63)) and (decodeValue1(63) xor decodeValue2(63))) = '1')) else
                      '1' when (decodeExcType = EXCTYPE_TRAPU0  and calcResult_lesserUnsigned = '0') else
                      '1' when (decodeExcType = EXCTYPE_TRAPU1  and calcResult_lesserUnsigned = '1') else
                      '1' when (decodeExcType = EXCTYPE_TRAPS0  and calcResult_lesserSigned = '0') else
@@ -2330,7 +2442,7 @@ begin
                      '1' when (decodeExcType = EXCTYPE_TRAPIE1 and calcResult_equal               = '1') else
                      '0';
     
-   exceptionNewPC <= '1' when (decodeExcType = EXCTYPE_PC and value1(1 downto 0) > 0) else '0';
+   exceptionNewPC <= '1' when (decodeExcType = EXCTYPE_PC and decodeValue1(1 downto 0) > 0) else '0';
    
    -- subset of exceptionNew3 that can lead to exception code 4 or 5(address error). Used for the address registers in COP0, 
    -- so that these don't depend on the slow compares and overflow checks for trap and arithmetic exceptions
@@ -2349,7 +2461,7 @@ begin
    -- region check
    -- we optimize the 64bit region to use only the base address for timing purposes. 
    -- If base+immidiate switches the region-> bad luck
-   process (value1, calcMemAddr, privilegeMode, bit64region)
+   process (decodeValue1, calcMemAddr, privilegeMode, bit64region)
    begin
    
       region_TLBmapped <= '0';
@@ -2359,43 +2471,43 @@ begin
    
       if (bit64region = '1') then
          if (privilegeMode = "00") then
-            if    (value1 <= x"000000ffffffffff") then region_TLBmapped <= '1';                   
-            elsif (value1 <= x"3fffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"400000ffffffffff") then region_TLBmapped <= '1';                   
-            elsif (value1 <= x"7fffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"80000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"87ffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"88000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"8fffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"90000000ffffffff") then region_full32 <= '1';                      
-            elsif (value1 <= x"97ffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"98000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"9fffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"a0000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"a7ffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"a8000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"afffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"b0000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"b7ffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"b8000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"bfffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"c00000ff7fffffff") then region_TLBmapped <= '1';                   
-            elsif (value1 <= x"ffffffff7fffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"ffffffff9fffffff") then region_cached <= '1';                      
-            elsif (value1 <= x"ffffffffbfffffff") then null;                                           
-            elsif (value1 <= x"ffffffffdfffffff") then region_TLBmapped <= '1';                   
+            if    (decodeValue1 <= x"000000ffffffffff") then region_TLBmapped <= '1';                   
+            elsif (decodeValue1 <= x"3fffffffffffffff") then region_unused <= '1';                      
+            elsif (decodeValue1 <= x"400000ffffffffff") then region_TLBmapped <= '1';                   
+            elsif (decodeValue1 <= x"7fffffffffffffff") then region_unused <= '1';                      
+            elsif (decodeValue1 <= x"80000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
+            elsif (decodeValue1 <= x"87ffffffffffffff") then region_unused <= '1';                      
+            elsif (decodeValue1 <= x"88000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
+            elsif (decodeValue1 <= x"8fffffffffffffff") then region_unused <= '1';                      
+            elsif (decodeValue1 <= x"90000000ffffffff") then region_full32 <= '1';                      
+            elsif (decodeValue1 <= x"97ffffffffffffff") then region_unused <= '1';                      
+            elsif (decodeValue1 <= x"98000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
+            elsif (decodeValue1 <= x"9fffffffffffffff") then region_unused <= '1';                      
+            elsif (decodeValue1 <= x"a0000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
+            elsif (decodeValue1 <= x"a7ffffffffffffff") then region_unused <= '1';                      
+            elsif (decodeValue1 <= x"a8000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
+            elsif (decodeValue1 <= x"afffffffffffffff") then region_unused <= '1';                      
+            elsif (decodeValue1 <= x"b0000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
+            elsif (decodeValue1 <= x"b7ffffffffffffff") then region_unused <= '1';                      
+            elsif (decodeValue1 <= x"b8000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
+            elsif (decodeValue1 <= x"bfffffffffffffff") then region_unused <= '1';                      
+            elsif (decodeValue1 <= x"c00000ff7fffffff") then region_TLBmapped <= '1';                   
+            elsif (decodeValue1 <= x"ffffffff7fffffff") then region_unused <= '1';                      
+            elsif (decodeValue1 <= x"ffffffff9fffffff") then region_cached <= '1';                      
+            elsif (decodeValue1 <= x"ffffffffbfffffff") then null;                                           
+            elsif (decodeValue1 <= x"ffffffffdfffffff") then region_TLBmapped <= '1';                   
             else region_TLBmapped <= '1'; 
             end if;
          elsif (privilegeMode = "01") then
-            if    (value1 <= x"000000ffffffffff") then region_TLBmapped <= '1';
-            elsif (value1 <= x"3fffffffffffffff") then region_unused <= '1';   
-            elsif (value1 <= x"400000ffffffffff") then region_TLBmapped <= '1';
-            elsif (value1 <= x"ffffffffbfffffff") then region_unused <= '1';   
-            elsif (value1 <= x"ffffffffdfffffff") then region_TLBmapped <= '1';
+            if    (decodeValue1 <= x"000000ffffffffff") then region_TLBmapped <= '1';
+            elsif (decodeValue1 <= x"3fffffffffffffff") then region_unused <= '1';   
+            elsif (decodeValue1 <= x"400000ffffffffff") then region_TLBmapped <= '1';
+            elsif (decodeValue1 <= x"ffffffffbfffffff") then region_unused <= '1';   
+            elsif (decodeValue1 <= x"ffffffffdfffffff") then region_TLBmapped <= '1';
             else region_unused <= '1';
             end if;
          elsif (privilegeMode = "10") then
-            if (value1 <= x"FFFFFFFFFF") then region_TLBmapped <= '1'; end if;
+            if (decodeValue1 <= x"FFFFFFFFFF") then region_TLBmapped <= '1'; end if;
          end if;
       else
          if (privilegeMode = "00") then
@@ -2551,7 +2663,7 @@ begin
             -- load delay block
             if (stall3) then
             
-               if (stall = "00100") then
+               if (stall(4 downto 2) = "001" and stall1 = '0') then
                   executeStallFromMEM <= '0';
                   executeNew          <= '0';
                end if;
@@ -2736,7 +2848,7 @@ begin
 
                      executeSetLL                  <= decodeSetLL;
 
-                     if (decodeExcType = EXCTYPE_PC and value1(1 downto 0) > 0) then
+                     if (decodeExcType = EXCTYPE_PC and decodeValue1(1 downto 0) > 0) then
                         exceptionAllowDelay <= '1';
                      end if;
 
@@ -2778,8 +2890,8 @@ begin
                      if (decodecalcMULT = '1') then
                         hilocalc <= HILOCALC_MULT;
                         mulsign  <= '1';
-                        mul1     <= std_logic_vector(resize(signed(value1(31 downto 0)), 64));
-                        mul2     <= std_logic_vector(resize(signed(value2(31 downto 0)), 64));
+                        mul1     <= std_logic_vector(resize(signed(decodeValue1(31 downto 0)), 64));
+                        mul2     <= std_logic_vector(resize(signed(decodeValue2(31 downto 0)), 64));
                         hiloWait <= 4;
                         stall3   <= '1';
                      end if;
@@ -2787,8 +2899,8 @@ begin
                      if (decodecalcMULTU = '1') then
                         hilocalc <= HILOCALC_MULTU;
                         mulsign  <= '0';
-                        mul1     <= x"00000000" & std_logic_vector(value1(31 downto 0));
-                        mul2     <= x"00000000" & std_logic_vector(value2(31 downto 0));
+                        mul1     <= x"00000000" & std_logic_vector(decodeValue1(31 downto 0));
+                        mul2     <= x"00000000" & std_logic_vector(decodeValue2(31 downto 0));
                         hiloWait <= 4;
                         stall3   <= '1';
                      end if;
@@ -2796,8 +2908,8 @@ begin
                      if (decodecalcDMULT = '1') then
                         hilocalc <= HILOCALC_DMULT;
                         mulsign  <= '1';
-                        mul1     <= std_logic_vector(value1);
-                        mul2     <= std_logic_vector(value2);
+                        mul1     <= std_logic_vector(decodeValue1);
+                        mul2     <= std_logic_vector(decodeValue2);
                         hiloWait <= 7;
                         stall3   <= '1';
                      end if;
@@ -2805,8 +2917,8 @@ begin
                      if (decodecalcDMULTU = '1') then
                         hilocalc <= HILOCALC_DMULTU;
                         mulsign  <= '0';
-                        mul1     <= std_logic_vector(value1);
-                        mul2     <= std_logic_vector(value2);
+                        mul1     <= std_logic_vector(decodeValue1);
+                        mul2     <= std_logic_vector(decodeValue2);
                         hiloWait <= 7;
                         stall3   <= '1';
                      end if;
@@ -2831,8 +2943,8 @@ begin
                         DIVis32     <= '1';
                         hiloWait    <= 36;
                         stall3      <= '1';
-                        DIVdividend <= resize(signed(value1(31 downto 0)), 65);
-                        DIVdivisor  <= resize(signed(value2(31 downto 0)), 65);
+                        DIVdividend <= resize(signed(decodeValue1(31 downto 0)), 65);
+                        DIVdivisor  <= resize(signed(decodeValue2(31 downto 0)), 65);
                         hilocalc    <= HILOCALC_DIV;
                         DIVstart    <= '1';
                      end if;
@@ -2841,8 +2953,8 @@ begin
                         DIVis32     <= '0';
                         hiloWait    <= 68;
                         stall3      <= '1';
-                        DIVdividend <= resize(signed(value1), 65);
-                        DIVdivisor  <= resize(signed(value2), 65);
+                        DIVdividend <= resize(signed(decodeValue1), 65);
+                        DIVdivisor  <= resize(signed(decodeValue2), 65);
                         hilocalc    <= HILOCALC_DDIV;
                         DIVstart    <= '1';
                      end if;
@@ -2851,8 +2963,8 @@ begin
                         DIVis32     <= '1';
                         hiloWait    <= 36;
                         stall3      <= '1';
-                        DIVdividend <= '0' & x"00000000" & signed(value1(31 downto 0));
-                        DIVdivisor  <= '0' & x"00000000" & signed(value2(31 downto 0));
+                        DIVdividend <= '0' & x"00000000" & signed(decodeValue1(31 downto 0));
+                        DIVdivisor  <= '0' & x"00000000" & signed(decodeValue2(31 downto 0));
                         hilocalc    <= HILOCALC_DIVU;
                         DIVstart    <= '1';
                      end if;
@@ -2861,14 +2973,14 @@ begin
                         DIVis32     <= '0';
                         hiloWait    <= 68;
                         stall3      <= '1';
-                        DIVdividend <= '0' & signed(value1);
-                        DIVdivisor  <= '0' & signed(value2);
+                        DIVdividend <= '0' & signed(decodeValue1);
+                        DIVdivisor  <= '0' & signed(decodeValue2);
                         hilocalc    <= HILOCALC_DDIVU;
                         DIVstart    <= '1';
                      end if;
                      
-                     if (decodehiUpdate = '1') then hi <= value1; end if;
-                     if (decodeloUpdate = '1') then lo <= value1; end if;
+                     if (decodehiUpdate = '1') then hi <= decodeValue1; end if;
+                     if (decodeloUpdate = '1') then lo <= decodeValue1; end if;
                      
                      if ((EXEExceptionMem = '0' and decodeMemReadEnable = '1') or decodeCOP0ReadEnable = '1' or decodeCOP2ReadEnable = '1') then
                         stall3              <= '1';
@@ -2966,7 +3078,8 @@ begin
       SS_reset          => SS_reset
    );
 
-   stall4Masked <= stall(4 downto 3) & (stall(2) and (not executeStallFromMEM)) & stall(1 downto 0);
+   -- stall2 waits for stage 4 -> must not block stage 4 while a load is executed
+   stall4Masked <= stall(4 downto 3) & (stall(2) and (not executeStallFromMEM)) & (stall(1) and (not (stall(2) and executeStallFromMEM))) & stall(0);
    
    process (all)
       variable skipmem : std_logic;
@@ -3056,7 +3169,11 @@ begin
       
    end process;
    
-   read4_dataReadData   <= unsigned(datacache_data_out) when (writeback_UseCache = '1' or datacache_readena = '1') else unsigned(mem_finished_dataRead);
+   -- selection of data does not depend on stall, only the write enable of writebackData does
+   writeback_loadActive <= '1' when (writeback_UseCache = '0' and mem_finished_read = '1') else datacache_readbusy; -- load started before
+   writeback_loadCached <= executeMemReadEnable and executeMemUseCache;                                              -- load starting now
+   
+   read4_dataReadData   <= unsigned(datacache_data_out) when (writeback_UseCache = '1' or (writeback_loadCached = '1' and stall4 = '0')) else unsigned(mem_finished_dataRead);
    read4_dataReadRot64  <= byteswap32(read4_dataReadData(31 downto 0)) & byteswap32(read4_dataReadData(63 downto 32));
    read4_dataReadRot32  <= byteswap32(read4_dataReadData(31 downto 0));
    
@@ -3066,6 +3183,83 @@ begin
    read4_cop1_target  <= cop1_stage4_target           when (stall4 = '1') else executeCOP1Target;
    read4_useLoadType  <= writebackLoadType            when (stall4 = '1') else executeLoadType;       
    read4_useTarget    <= writebackTarget              when (stall4 = '1') else resultTarget;
+   
+   process (all)
+   begin
+   
+      writebackDataNew <= resultData;
+      
+      if (writeback_loadActive = '1' or writeback_loadCached = '1') then
+         
+            case (read4_useLoadType) is
+               
+               when LOADTYPE_SBYTE => writebackDataNew <= unsigned(resize(signed(read4_dataReadData(7 downto 0)), 64));
+               when LOADTYPE_SWORD => writebackDataNew <= unsigned(resize(signed(byteswap16(read4_dataReadData(15 downto 0))), 64));
+               when LOADTYPE_LEFT =>
+                  case (to_integer(read4_Addr(1 downto 0))) is
+                     when 3 => writebackDataNew <= unsigned(resize(signed(read4_dataReadRot32( 7 downto 0)) & signed(read4_oldData(23 downto 0)), 64));
+                     when 2 => writebackDataNew <= unsigned(resize(signed(read4_dataReadRot32(15 downto 0)) & signed(read4_oldData(15 downto 0)), 64));
+                     when 1 => writebackDataNew <= unsigned(resize(signed(read4_dataReadRot32(23 downto 0)) & signed(read4_oldData( 7 downto 0)), 64)); 
+                     when 0 => writebackDataNew <= unsigned(resize(signed(read4_dataReadRot32(31 downto 0)), 64));
+                     when others => null;
+                  end case;
+                     
+               when LOADTYPE_DWORD  => writebackDataNew <= unsigned(resize(signed(byteswap32(read4_dataReadData(31 downto 0))), 64));
+               when LOADTYPE_DWORDU => writebackDataNew <= x"00000000" & byteswap32(read4_dataReadData(31 downto 0));
+               when LOADTYPE_BYTE  => writebackDataNew <= x"00000000" & x"000000" & read4_dataReadData(7 downto 0);
+               when LOADTYPE_WORD  => writebackDataNew <= x"00000000" & x"0000" & byteswap16(read4_dataReadData(15 downto 0));
+               when LOADTYPE_RIGHT =>
+                  case (to_integer(read4_Addr(1 downto 0))) is
+                     when 3 => writebackDataNew <= unsigned(resize(signed(read4_dataReadRot32(31 downto 0)), 64));
+                     when 2 => writebackDataNew <= unsigned(resize(signed(read4_oldData(31 downto 24)) & signed(read4_dataReadRot32(31 downto  8)), 64));
+                     when 1 => writebackDataNew <= unsigned(resize(signed(read4_oldData(31 downto 16)) & signed(read4_dataReadRot32(31 downto 16)), 64));
+                     when 0 => writebackDataNew <= unsigned(resize(signed(read4_oldData(31 downto  8)) & signed(read4_dataReadRot32(31 downto 24)), 64));
+                     when others => null;
+                  end case;
+                  
+               when LOADTYPE_QWORD =>  writebackDataNew <= byteswap32(read4_dataReadData(31 downto 0)) & byteswap32(read4_dataReadData(63 downto 32));
+               
+               when LOADTYPE_LEFT64 => 
+                  case (to_integer(read4_Addr(2 downto 0))) is
+                     when 7 => writebackDataNew <= read4_dataReadRot64( 7 downto 0) & read4_oldData(55 downto 0);
+                     when 6 => writebackDataNew <= read4_dataReadRot64(15 downto 0) & read4_oldData(47 downto 0);
+                     when 5 => writebackDataNew <= read4_dataReadRot64(23 downto 0) & read4_oldData(39 downto 0);
+                     when 4 => writebackDataNew <= read4_dataReadRot64(31 downto 0) & read4_oldData(31 downto 0);
+                     when 3 => writebackDataNew <= read4_dataReadRot64(39 downto 0) & read4_oldData(23 downto 0);
+                     when 2 => writebackDataNew <= read4_dataReadRot64(47 downto 0) & read4_oldData(15 downto 0);
+                     when 1 => writebackDataNew <= read4_dataReadRot64(55 downto 0) & read4_oldData( 7 downto 0);
+                     when 0 => writebackDataNew <= read4_dataReadRot64;
+                     when others => null;
+                  end case;
+               
+               when LOADTYPE_RIGHT64 =>
+                  case (to_integer(read4_Addr(2 downto 0))) is
+                     when 7 => writebackDataNew <= read4_dataReadRot64;
+                     when 6 => writebackDataNew <= read4_oldData(63 downto 56) & read4_dataReadRot64(63 downto  8);
+                     when 5 => writebackDataNew <= read4_oldData(63 downto 48) & read4_dataReadRot64(63 downto 16);
+                     when 4 => writebackDataNew <= read4_oldData(63 downto 40) & read4_dataReadRot64(63 downto 24);
+                     when 3 => writebackDataNew <= read4_oldData(63 downto 32) & read4_dataReadRot64(63 downto 32);
+                     when 2 => writebackDataNew <= read4_oldData(63 downto 24) & read4_dataReadRot64(63 downto 40);
+                     when 1 => writebackDataNew <= read4_oldData(63 downto 16) & read4_dataReadRot64(63 downto 48);
+                     when 0 => writebackDataNew <= read4_oldData(63 downto  8) & read4_dataReadRot64(63 downto 56);
+                     when others => null;
+                  end case;
+                  
+            end case;
+         
+      elsif (executeCOP0ReadEnable = '1') then
+         writebackDataNew <= COP0ReadValue;
+         if (executeCOP64 = '0') then
+            writebackDataNew <= unsigned(resize(signed(COP0ReadValue(31 downto 0)), 64));
+         end if;
+      elsif (executeCOP2ReadEnable = '1') then
+         writebackDataNew <= COP2Latch;
+         if (executeCOP64 = '0') then
+            writebackDataNew <= unsigned(resize(signed(COP2Latch(31 downto 0)), 64));
+         end if;
+      end if;
+      
+   end process;
    
    process (clk93)
    begin
@@ -3108,7 +3302,6 @@ begin
 -- synthesis translate_on
                
                   writebackTarget              <= resultTarget;
-                  writebackData                <= resultData;
                   writebackReadLastData        <= executeMemReadLastData;
 
                   writebackWriteEnable         <= resultWriteEnable;
@@ -3119,12 +3312,7 @@ begin
                   
                   writeback_fifoStall          <= '0';
                   
-                  -- check if last command must be forwarded
-                  if (resultWriteEnable = '1') then
-                     if (decSource1 > 0 and resultTarget = decSource1) then writebackForwardValue1 <= '1'; end if;
-                     if (decSource2 > 0 and resultTarget = decSource2) then writebackForwardValue2 <= '1'; end if;
-                  end if;
-                  
+                  -- check if loaded data must be forwarded
                   if (executeMemReadEnable = '1' and executeCOP1ReadEnable = '0') then
                      if (decodeSource1 > 0 and resultTarget = decodeSource1) then writebackForwardValue1 <= '1'; end if;
                      if (decodeSource2 > 0 and resultTarget = decodeSource2) then writebackForwardValue2 <= '1'; end if;
@@ -3154,11 +3342,6 @@ begin
                         writebackWriteEnable <= '1';
                      end if;
                      
-                     if (executeCOP64 = '1') then
-                        writebackData <= COP0ReadValue;
-                     else
-                        writebackData <= unsigned(resize(signed(COP0ReadValue(31 downto 0)), 64));
-                     end if;
                   end if;
                   
                   if (executeCOP2ReadEnable = '1') then
@@ -3166,11 +3349,6 @@ begin
                         writebackWriteEnable <= '1';
                      end if;
                      
-                     if (executeCOP64 = '1') then
-                        writebackData <= COP2Latch;
-                     else
-                        writebackData <= unsigned(resize(signed(COP2Latch(31 downto 0)), 64));
-                     end if;
                   end if;
                   
                   if (executeCOP2WriteEnable = '1') then
@@ -3228,7 +3406,12 @@ begin
                
             end if; -- mem_finished_read
             
-            if ((writeback_UseCache = '0' and mem_finished_read = '1') or datacache_readena = '1' or datacache_readbusy = '1') then
+            if (writeback_loadActive = '1' or (stall4Masked = 0 and executeNew = '1')) then
+               writebackData <= writebackDataNew;
+            end if;
+            
+            -- only used together with cop1_stage4_writeEnable
+            if (writeback_loadActive = '1' or writeback_loadCached = '1') then
                
                cop1_stage4_data <= byteswap32(read4_dataReadData(31 downto 0)) & byteswap32(read4_dataReadData(63 downto 32));
                
@@ -3250,61 +3433,6 @@ begin
                   end if;
                end if;
                
-               case (read4_useLoadType) is
-                  
-                  when LOADTYPE_SBYTE => writebackData <= unsigned(resize(signed(read4_dataReadData(7 downto 0)), 64));
-                  when LOADTYPE_SWORD => writebackData <= unsigned(resize(signed(byteswap16(read4_dataReadData(15 downto 0))), 64));
-                  when LOADTYPE_LEFT =>
-                     case (to_integer(read4_Addr(1 downto 0))) is
-                        when 3 => writebackData <= unsigned(resize(signed(read4_dataReadRot32( 7 downto 0)) & signed(read4_oldData(23 downto 0)), 64));
-                        when 2 => writebackData <= unsigned(resize(signed(read4_dataReadRot32(15 downto 0)) & signed(read4_oldData(15 downto 0)), 64));
-                        when 1 => writebackData <= unsigned(resize(signed(read4_dataReadRot32(23 downto 0)) & signed(read4_oldData( 7 downto 0)), 64)); 
-                        when 0 => writebackData <= unsigned(resize(signed(read4_dataReadRot32(31 downto 0)), 64));
-                        when others => null;
-                     end case;
-                        
-                  when LOADTYPE_DWORD  => writebackData <= unsigned(resize(signed(byteswap32(read4_dataReadData(31 downto 0))), 64));
-                  when LOADTYPE_DWORDU => writebackData <= x"00000000" & byteswap32(read4_dataReadData(31 downto 0));
-                  when LOADTYPE_BYTE  => writebackData <= x"00000000" & x"000000" & read4_dataReadData(7 downto 0);
-                  when LOADTYPE_WORD  => writebackData <= x"00000000" & x"0000" & byteswap16(read4_dataReadData(15 downto 0));
-                  when LOADTYPE_RIGHT =>
-                     case (to_integer(read4_Addr(1 downto 0))) is
-                        when 3 => writebackData <= unsigned(resize(signed(read4_dataReadRot32(31 downto 0)), 64));
-                        when 2 => writebackData <= unsigned(resize(signed(read4_oldData(31 downto 24)) & signed(read4_dataReadRot32(31 downto  8)), 64));
-                        when 1 => writebackData <= unsigned(resize(signed(read4_oldData(31 downto 16)) & signed(read4_dataReadRot32(31 downto 16)), 64));
-                        when 0 => writebackData <= unsigned(resize(signed(read4_oldData(31 downto  8)) & signed(read4_dataReadRot32(31 downto 24)), 64));
-                        when others => null;
-                     end case;
-                     
-                  when LOADTYPE_QWORD =>  writebackData <= byteswap32(read4_dataReadData(31 downto 0)) & byteswap32(read4_dataReadData(63 downto 32));
-                  
-                  when LOADTYPE_LEFT64 => 
-                     case (to_integer(read4_Addr(2 downto 0))) is
-                        when 7 => writebackData <= read4_dataReadRot64( 7 downto 0) & read4_oldData(55 downto 0);
-                        when 6 => writebackData <= read4_dataReadRot64(15 downto 0) & read4_oldData(47 downto 0);
-                        when 5 => writebackData <= read4_dataReadRot64(23 downto 0) & read4_oldData(39 downto 0);
-                        when 4 => writebackData <= read4_dataReadRot64(31 downto 0) & read4_oldData(31 downto 0);
-                        when 3 => writebackData <= read4_dataReadRot64(39 downto 0) & read4_oldData(23 downto 0);
-                        when 2 => writebackData <= read4_dataReadRot64(47 downto 0) & read4_oldData(15 downto 0);
-                        when 1 => writebackData <= read4_dataReadRot64(55 downto 0) & read4_oldData( 7 downto 0);
-                        when 0 => writebackData <= read4_dataReadRot64;
-                        when others => null;
-                     end case;
-                  
-                  when LOADTYPE_RIGHT64 =>
-                     case (to_integer(read4_Addr(2 downto 0))) is
-                        when 7 => writebackData <= read4_dataReadRot64;
-                        when 6 => writebackData <= read4_oldData(63 downto 56) & read4_dataReadRot64(63 downto  8);
-                        when 5 => writebackData <= read4_oldData(63 downto 48) & read4_dataReadRot64(63 downto 16);
-                        when 4 => writebackData <= read4_oldData(63 downto 40) & read4_dataReadRot64(63 downto 24);
-                        when 3 => writebackData <= read4_oldData(63 downto 32) & read4_dataReadRot64(63 downto 32);
-                        when 2 => writebackData <= read4_oldData(63 downto 24) & read4_dataReadRot64(63 downto 40);
-                        when 1 => writebackData <= read4_oldData(63 downto 16) & read4_dataReadRot64(63 downto 48);
-                        when 0 => writebackData <= read4_oldData(63 downto  8) & read4_dataReadRot64(63 downto 56);
-                        when others => null;
-                     end case;
-                     
-               end case; 
                
             end if; -- mem_read
 
@@ -3446,7 +3574,7 @@ begin
       exception3              => exceptionNew3,
       exception3Addr          => exceptionNew3Addr,
       exceptionNewPC          => exceptionNewPC,
-      exceptionPCStore        => value1,
+      exceptionPCStore        => decodeValue1,
       exceptionFPU            => exceptionFPU,
       exceptionCode_1         => "0000", -- todo
       exceptionCode_3         => exceptionCode_3,
@@ -3565,7 +3693,7 @@ begin
       transfer_ena      => FPU_TransferEna,
       transfer_code     => decodeSource1(3 downto 0),
       transfer_RD       => decodeRD,
-      transfer_value    => value2,
+      transfer_value    => decodeValue2,
       transfer_data     => FPU_TransferData,
       
       mul_result        => unsigned(mulResult),

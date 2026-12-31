@@ -793,15 +793,14 @@ n64top
    .use2Xclock(1'b1),
    // must match the PLL settings
    .CYCLES1S(CLK1X_HZ - 1),   // clk_1x in Hz - 1
-   .COUNTHACK_ON(1'b0),       // set to 1 when the CPU clock (clk93) is faster than 93.75 MHz
+   .COUNTHACK_ON(1'b1),       // CPU clock (clk93) is faster than 93.75 MHz, set to 0 for 93.75 MHz
    .COUNTHACK_CLK1(3),        // CLK1/CLK2 = 93.75 MHz / clk_93 = 93.75 / 125
    .COUNTHACK_CLK2(4)
 )
 n64top
 (
    .clk1x(clk_1x),          
-   .clk93(clk_1x),            // CPU on clk_1x: 93.75 MHz is the original speed and there is no clock crossing to clk1x
-   //.clk93(clk_93),          // CPU on its own clock, requires COUNTHACK_ON(1'b1)
+   .clk93(clk_93),            // CPU clock 125 MHz. For 93.75 MHz: connect clk_1x and set COUNTHACK_ON(1'b0)
    .clk2x(clk_2x),          
    //.clk2x(clk_1x),          
    .clkvid(clk_vid),
