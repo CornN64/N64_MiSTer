@@ -11,6 +11,8 @@ entity RSP_core is
    port 
    (
       clk1x                 : in  std_logic;
+      clk2x                 : in  std_logic;
+      clk2xIndex            : in  std_logic;
       ce_1x                 : in  std_logic;
       reset_1x              : in  std_logic;
       
@@ -19,8 +21,12 @@ entity RSP_core is
       PC_out                : out unsigned(11 downto 0);
       break_out             : out std_logic;
       
-      imem_addr             : out std_logic_vector(9 downto 0);
-      imem_dataRead         : in  std_logic_vector(31 downto 0);
+      imem_addr_even        : out std_logic_vector(8 downto 0);
+      imem_addr_odd         : out std_logic_vector(8 downto 0);
+      imem_data_even        : in  std_logic_vector(31 downto 0);
+      imem_data_odd         : in  std_logic_vector(31 downto 0);
+      imem_class_even       : in  tRSPclass;
+      imem_class_odd        : in  tRSPclass;
       
       dmem_addr             : out tDMEMarray;
       dmem_dataWrite        : out tDMEMarray;
@@ -62,15 +68,25 @@ architecture arch of RSP_core is
    -- vector regs
    type t_vec_addr is array(0 to 7) of std_logic_vector(4 downto 0);
    signal vec_addr_a                   : t_vec_addr;
-   signal vec_addr_b_1                 : t_vec_addr;
-   signal vec_addr_b_2                 : t_vec_addr;
+   signal vec_addr_b_1                 : std_logic_vector(4 downto 0);
+   signal vec_addr_b_2                 : std_logic_vector(4 downto 0);
+   signal vec_addr_b_3                 : t_vec_addr;
    
    type t_vec_data is array(0 to 15) of std_logic_vector(7 downto 0);
    signal vec_data_a                   : t_vec_data;
    signal vec_data_b_1                 : t_vec_data;
    signal vec_data_b_2                 : t_vec_data;
+   signal vec_data_b_3                 : t_vec_data;
    
    signal vec_writeEna                 : std_logic_vector(15 downto 0);
+   
+   -- vector register writeback, both can happen in the same clk1x cycle
+   signal vecSU_addr                   : t_vec_addr;
+   signal vecSU_data                   : t_vec_data;
+   signal vecSU_writeEna               : std_logic_vector(15 downto 0) := (others => '0');
+   signal vecVU_addr                   : std_logic_vector(4 downto 0);
+   signal vecVU_data                   : t_vec_data;
+   signal vecVU_writeEna               : std_logic_vector(7 downto 0) := (others => '0');
    
    -- other register
    signal PC                           : unsigned(11 downto 0) := (others => '0');               
@@ -84,6 +100,15 @@ architecture arch of RSP_core is
    signal opcode2                      : unsigned(31 downto 0) := (others => '0');
    signal opcode3                      : unsigned(31 downto 0) := (others => '0');
    signal opcode4                      : unsigned(31 downto 0) := (others => '0');
+   -- second instruction, when issued together
+   signal pair1                        : std_logic := '0';
+   signal pair2                        : std_logic := '0';
+   signal pair3                        : std_logic := '0';
+   signal pair4                        : std_logic := '0';
+   signal opcodeB1                     : unsigned(31 downto 0) := (others => '0');
+   signal opcodeB2                     : unsigned(31 downto 0) := (others => '0');
+   signal opcodeB3                     : unsigned(31 downto 0) := (others => '0');
+   signal opcodeB4                     : unsigned(31 downto 0) := (others => '0');
 -- synthesis translate_on  
   
 -- synthesis translate_off
@@ -100,10 +125,21 @@ architecture arch of RSP_core is
    
    -- regs           
    signal fetchNew                     : std_logic := '0';
+   signal fetchNoPair                  : std_logic := '0';  -- first instruction at branch target can only be paired when 8 byte aligned
             
    -- stage 2  
    -- wires
-   signal opcodeCacheMuxed             : unsigned(31 downto 0) := (others => '0');
+   signal opcodeSU                     : unsigned(31 downto 0) := (others => '0');
+   signal opcodeVU                     : unsigned(31 downto 0) := (others => '0');
+   signal classSU                      : tRSPclass;
+   signal class0                       : tRSPclass;
+   signal class1                       : tRSPclass;
+   signal selectSUodd                  : std_logic;
+   signal issuePair                    : std_logic;
+   signal issueSU                      : std_logic;
+   signal issueVU                      : std_logic;
+   signal vectorConflict               : std_logic;
+   signal flagConflict                 : std_logic;
    
    signal decImmData                   : unsigned(15 downto 0);
    signal decSource1                   : unsigned(4 downto 0);
@@ -118,11 +154,15 @@ architecture arch of RSP_core is
    signal decVT                        : unsigned(4 downto 0);
    signal decVS                        : unsigned(4 downto 0);
    signal decVD                        : unsigned(4 downto 0);
+   signal decVectorFunct               : unsigned(5 downto 0);
    signal decVectorElement             : unsigned(3 downto 0);
    signal decVectorDestEle             : unsigned(2 downto 0);
    signal decVectorMfcE                : unsigned(3 downto 0);
-   signal decTransposeWrite            : std_logic;
+   signal decSUVectorReg               : unsigned(4 downto 0);   -- vector register that is read or written by SU instruction
+   signal decSUVectorGroup             : std_logic;              -- LTV/STV: accesses group of 8 vector registers
    
+   signal hazardVU                     : unsigned(1 to 3);
+   signal hazardSU                     : unsigned(1 to 3);
    
    --regs    
    signal decodeStallcount             : integer range 0 to 2 := 0;
@@ -158,6 +198,7 @@ architecture arch of RSP_core is
    signal decodeVectorSign2            : std_logic := '0';
    signal decodeVectorValue1           : t_vec_data;
    signal decodeVectorValue2           : t_vec_data;
+   signal decodeSUVectorValue          : t_vec_data;
    signal decodeVectorValueDiv         : std_logic_vector(15 downto 0) := (others => '0');
    signal decodeVectorAddrWrap         : std_logic := '0';
    signal decodeVectorAddrWrap8        : std_logic := '0';
@@ -167,7 +208,6 @@ architecture arch of RSP_core is
    signal decodeVectorShiftEnable      : unsigned(15 downto 0) := (others => '0');
    signal decodeVectorShiftLftEna      : unsigned(15 downto 0) := (others => '0');
    signal decodeVectorElement          : unsigned(3 downto 0);
-   signal decodeVectorSelect           : unsigned(3 downto 0);
    signal decodeVectorDestEle          : unsigned(2 downto 0);
    signal decodeVectorMfcE             : unsigned(3 downto 0);
    signal decodeVectorBEShift          : unsigned(3 downto 0);
@@ -180,25 +220,27 @@ architecture arch of RSP_core is
    signal decodeVectorOutputSelect     : toutputSelect;
    signal decodeVectorStoreMACHigh     : std_logic := '0';
    
+   signal decodeIsBranch               : std_logic := '0';
    signal decodeVT                     : unsigned(4 downto 0);
    signal decodeVS                     : unsigned(4 downto 0);
-   signal decodeTransposeWrite         : std_logic;
+   signal decodeVD                     : unsigned(4 downto 0);
+   signal decodeSUVectorReg            : unsigned(4 downto 0);
+   signal decodeSUVectorGroup          : std_logic;
    signal decodeVectorOffsetMfcE       : unsigned(3 downto 0);
    
    signal decUseVT                     : unsigned(4 downto 0);
    signal decUseVS                     : unsigned(4 downto 0);
-   signal decUseTransposeWrite         : std_logic; 
+   signal decUseSUVectorReg            : unsigned(4 downto 0);
+   signal decUseSUVectorGroup          : std_logic; 
    signal decUseVectorMfcE             : unsigned(3 downto 0);
    
-   signal decodeLastVectorWrite1       : std_logic := '0';
-   signal decodeLastVectorTranspose1   : std_logic := '0';
-   signal decodeLastVectorTarget1      : unsigned(4 downto 0);
-   signal decodeLastVectorWrite2       : std_logic := '0';
-   signal decodeLastVectorTranspose2   : std_logic := '0';
-   signal decodeLastVectorTarget2      : unsigned(4 downto 0);
-   signal decodeLastVectorWrite3       : std_logic := '0';
-   signal decodeLastVectorTranspose3   : std_logic := '0';
-   signal decodeLastVectorTarget3      : unsigned(4 downto 0);
+   -- vector registers written by the last 3 issued groups
+   type t_lastTarget is array(1 to 3) of unsigned(4 downto 0);
+   signal lastVUWrite                  : std_logic_vector(1 to 3) := (others => '0');
+   signal lastVUTarget                 : t_lastTarget := (others => (others => '0'));
+   signal lastSUWrite                  : std_logic_vector(1 to 3) := (others => '0');
+   signal lastSUGroup                  : std_logic_vector(1 to 3) := (others => '0');
+   signal lastSUTarget                 : t_lastTarget := (others => (others => '0'));
    
    type t_decodeBitFuncType is
    (
@@ -331,7 +373,9 @@ architecture arch of RSP_core is
    signal cmpZero                      : std_logic;
    signal PCnext                       : unsigned(11 downto 0) := (others => '0');
    signal PCnextBranch                 : unsigned(17 downto 0) := (others => '0');
+   signal PCnextIssue                  : unsigned(11 downto 0) := (others => '0');
    signal FetchAddr                    : unsigned(11 downto 0) := (others => '0');
+   signal branchTaken                  : std_logic;
    
    signal resultDataMuxed              : unsigned(31 downto 0);
    
@@ -472,6 +516,27 @@ begin
 --############################### vector regs
 --##############################################################
 
+   -- 2 write ports: SU result is written in the first half of the clk1x cycle, VU result in the second half
+   -- instructions writing to the same register are never issued together, so the order doesn't matter
+   process (all)
+   begin
+      for i in 0 to 7 loop
+         if (clk2xIndex = '1') then
+            vec_addr_a(i)               <= vecSU_addr(i);
+            vec_data_a((i * 2) + 0)     <= vecSU_data((i * 2) + 0);
+            vec_data_a((i * 2) + 1)     <= vecSU_data((i * 2) + 1);
+            vec_writeEna((i * 2) + 0)   <= vecSU_writeEna((i * 2) + 0);
+            vec_writeEna((i * 2) + 1)   <= vecSU_writeEna((i * 2) + 1);
+         else
+            vec_addr_a(i)               <= vecVU_addr;
+            vec_data_a((i * 2) + 0)     <= vecVU_data((i * 2) + 0);
+            vec_data_a((i * 2) + 1)     <= vecVU_data((i * 2) + 1);
+            vec_writeEna((i * 2) + 0)   <= vecVU_writeEna(i);
+            vec_writeEna((i * 2) + 1)   <= vecVU_writeEna(i);
+         end if;
+      end loop;
+   end process;
+
    gVectorRegs : for i in 0 to 7 generate
    begin
       iregisterfile1_hi : entity mem.RamMLAB
@@ -481,11 +546,11 @@ begin
          widthad    => 5
       )
       PORT MAP (
-         inclock    => clk1x,
+         inclock    => clk2x,
          wren       => vec_writeEna((i * 2) + 1),
          data       => vec_data_a((i * 2) + 1),
          wraddress  => vec_addr_a(i),
-         rdaddress  => vec_addr_b_1(i),
+         rdaddress  => vec_addr_b_1,
          q          => vec_data_b_1((i * 2) + 1)
       );
       
@@ -496,11 +561,11 @@ begin
          widthad    => 5
       )
       PORT MAP (
-         inclock    => clk1x,
+         inclock    => clk2x,
          wren       => vec_writeEna(i * 2),
          data       => vec_data_a(i * 2),
          wraddress  => vec_addr_a(i),
-         rdaddress  => vec_addr_b_1(i),
+         rdaddress  => vec_addr_b_1,
          q          => vec_data_b_1(i * 2)
       );
       
@@ -511,11 +576,11 @@ begin
          widthad    => 5
       )
       PORT MAP (
-         inclock    => clk1x,
+         inclock    => clk2x,
          wren       => vec_writeEna((i * 2) + 1),
          data       => vec_data_a((i * 2) + 1),
          wraddress  => vec_addr_a(i),
-         rdaddress  => vec_addr_b_2(i),
+         rdaddress  => vec_addr_b_2,
          q          => vec_data_b_2((i * 2) + 1)
       );
       
@@ -526,12 +591,42 @@ begin
          widthad    => 5
       )
       PORT MAP (
-         inclock    => clk1x,
+         inclock    => clk2x,
          wren       => vec_writeEna(i * 2),
          data       => vec_data_a(i * 2),
          wraddress  => vec_addr_a(i),
-         rdaddress  => vec_addr_b_2(i),
+         rdaddress  => vec_addr_b_2,
          q          => vec_data_b_2(i * 2)
+      );
+      
+      iregisterfile3_hi : entity mem.RamMLAB
+      GENERIC MAP 
+      (
+         width      => 8,
+         widthad    => 5
+      )
+      PORT MAP (
+         inclock    => clk2x,
+         wren       => vec_writeEna((i * 2) + 1),
+         data       => vec_data_a((i * 2) + 1),
+         wraddress  => vec_addr_a(i),
+         rdaddress  => vec_addr_b_3(i),
+         q          => vec_data_b_3((i * 2) + 1)
+      );
+      
+      iregisterfile3_lo : entity mem.RamMLAB
+      GENERIC MAP 
+      (
+         width      => 8,
+         widthad    => 5
+      )
+      PORT MAP (
+         inclock    => clk2x,
+         wren       => vec_writeEna(i * 2),
+         data       => vec_data_a(i * 2),
+         wraddress  => vec_addr_a(i),
+         rdaddress  => vec_addr_b_3(i),
+         q          => vec_data_b_3(i * 2)
       );
       
    end generate;
@@ -542,7 +637,9 @@ begin
    
    PC_out <= PC;
    
-   imem_addr <= std_logic_vector(FetchAddr(11 downto 2));
+   -- always fetch 2 instructions: FetchAddr and the one behind
+   imem_addr_even <= std_logic_vector(FetchAddr(11 downto 3) + ("" & FetchAddr(2)));
+   imem_addr_odd  <= std_logic_vector(FetchAddr(11 downto 3));
    
    process (clk1x)
    begin
@@ -550,20 +647,25 @@ begin
       
          if (ce_1x = '0') then
          
-            fetchNew <= '0';
-            PC       <= PC_in;
+            fetchNew    <= '0';
+            fetchNoPair <= PC_in(2);
+            PC          <= PC_in;
          
          else
             
             if (stall = 0) then
                PC       <= FetchAddr;
                fetchNew <= '1';
+               if (fetchNew = '1') then
+                  fetchNoPair <= branchTaken and FetchAddr(2);
+               end if;
             end if;
             
          end if;
          
          if (PC_trigger = '1') then
-            PC <= PC_in;
+            PC          <= PC_in;
+            fetchNoPair <= PC_in(2);
          end if;
          
       end if;
@@ -573,52 +675,123 @@ begin
 --############################### stage 2
 --##############################################################
    
-   opcodeCacheMuxed <= byteswap32(unsigned(imem_dataRead));     
-                       
-   decImmData       <= opcodeCacheMuxed(15 downto 0);
-   decJumpTarget    <= opcodeCacheMuxed(25 downto 0);
-   decSource1       <= opcodeCacheMuxed(25 downto 21);
-   decSource2       <= opcodeCacheMuxed(20 downto 16);
-   decOP            <= opcodeCacheMuxed(31 downto 26);
-   decFunct         <= opcodeCacheMuxed(5 downto 0);
-   decShamt         <= opcodeCacheMuxed(10 downto 6);
-   decRD            <= opcodeCacheMuxed(15 downto 11);
-   decTarget        <= opcodeCacheMuxed(20 downto 16) when (opcodeCacheMuxed(31 downto 26) > 0) else opcodeCacheMuxed(15 downto 11);                  
-   decVectorElement <= opcodeCacheMuxed(24 downto 21);
-   decVectorDestEle <= opcodeCacheMuxed(13 downto 11);
-   decVectorMfcE    <= opcodeCacheMuxed(10 downto 7);
+   -- One scalar(SU) and one vector(VU) instruction can be issued together, see https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Pipeline
+   -- class of the instructions is determined when writing to IMEM, so the operand addresses only depend on a single multiplexer
+   class0           <= imem_class_odd  when (PC(2) = '1') else imem_class_even;
+   class1           <= imem_class_even when (PC(2) = '1') else imem_class_odd;
    
-   decVT            <= opcodeCacheMuxed(20 downto 16);
-   decVS            <= opcodeCacheMuxed(15 downto 11);
-   decVD            <= opcodeCacheMuxed(10 downto  6);
-
-   decTransposeWrite <= '1' when (decOP = 16#3A# and decRD = 16#0B#) else '0';
+   -- if both are of the same type, then the second one isn't issued and the value for the unused type doesn't matter
+   selectSUodd      <= PC(2) xor class0.isVU;
+   
+   opcodeSU         <= byteswap32(unsigned(imem_data_odd))  when (selectSUodd = '1') else byteswap32(unsigned(imem_data_even));
+   opcodeVU         <= byteswap32(unsigned(imem_data_even)) when (selectSUodd = '1') else byteswap32(unsigned(imem_data_odd));
+   classSU          <= imem_class_odd  when (selectSUodd = '1') else imem_class_even;
+                       
+   decImmData       <= opcodeSU(15 downto 0);
+   decJumpTarget    <= opcodeSU(25 downto 0);
+   decSource1       <= opcodeSU(25 downto 21);
+   decSource2       <= opcodeSU(20 downto 16);
+   decOP            <= opcodeSU(31 downto 26);
+   decFunct         <= opcodeSU(5 downto 0);
+   decShamt         <= opcodeSU(10 downto 6);
+   decRD            <= opcodeSU(15 downto 11);
+   decTarget        <= opcodeSU(20 downto 16) when (opcodeSU(31 downto 26) > 0) else opcodeSU(15 downto 11);                  
+   decVectorMfcE    <= opcodeSU(10 downto 7);
+   decSUVectorReg   <= opcodeSU(20 downto 16) when (opcodeSU(31) = '1') else opcodeSU(15 downto 11); -- LWC2/SWC2 : MFC2/MTC2
+   decSUVectorGroup <= classSU.vecGroup;
+   
+   decVectorElement <= opcodeVU(24 downto 21);
+   decVT            <= opcodeVU(20 downto 16);
+   decVS            <= opcodeVU(15 downto 11);
+   decVectorDestEle <= opcodeVU(13 downto 11);
+   decVD            <= opcodeVU(10 downto  6);
+   decVectorFunct   <= opcodeVU( 5 downto  0);
+   
+   -- pairing
+   process (all)
+      variable matchVD : std_logic;
+      variable matchVS : std_logic;
+      variable matchVT : std_logic;
+   begin
+   
+      matchVD := '0';
+      matchVS := '0';
+      matchVT := '0';
+      if (decSUVectorReg(4 downto 3) = decVD(4 downto 3) and (decSUVectorGroup = '1' or decSUVectorReg(2 downto 0) = decVD(2 downto 0))) then matchVD := '1'; end if;
+      if (decSUVectorReg(4 downto 3) = decVS(4 downto 3) and (decSUVectorGroup = '1' or decSUVectorReg(2 downto 0) = decVS(2 downto 0))) then matchVS := '1'; end if;
+      if (decSUVectorReg(4 downto 3) = decVT(4 downto 3) and (decSUVectorGroup = '1' or decSUVectorReg(2 downto 0) = decVT(2 downto 0))) then matchVT := '1'; end if;
+      
+      -- second instruction can't read or write a vector register that is written by the first
+      -- VS is also compared if it's not a register(VMOV, VRCP,...), same as in the real hardware
+      if (class0.isVU = '1') then
+         vectorConflict <= classSU.vecUse and matchVD;
+      else
+         vectorConflict <= classSU.vecWrite and (matchVD or matchVS or matchVT);
+      end if;
+      
+      flagConflict <= '0';
+      if ((class0.flags and class1.flags) /= "000") then
+         flagConflict <= '1';
+      end if;
+      
+      issuePair <= (class0.isVU xor class1.isVU)
+                   and (not class0.isBranch) and (not decodeIsBranch)  -- delay slot is always issued alone
+                   and (not class0.alone) and (not class1.alone)
+                   and (not fetchNoPair)
+                   and (not vectorConflict) and (not flagConflict);
+      
+   end process;
+   
+   issueSU <= (not class0.isVU) or issuePair;
+   issueVU <= class0.isVU       or issuePair;
+   
+   -- stall when reading a vector register that is written by one of the last 3 groups
+   process (all)
+      variable matchVU : boolean;
+      variable matchSU : boolean;
+   begin
+      for i in 1 to 3 loop
+      
+         matchVU := lastVUWrite(i) = '1' and (lastVUTarget(i) = decVS or lastVUTarget(i) = decVT);
+         matchSU := lastSUWrite(i) = '1' and (
+                    (lastSUTarget(i)(4 downto 3) = decVS(4 downto 3) and (lastSUGroup(i) = '1' or lastSUTarget(i)(2 downto 0) = decVS(2 downto 0))) or
+                    (lastSUTarget(i)(4 downto 3) = decVT(4 downto 3) and (lastSUGroup(i) = '1' or lastSUTarget(i)(2 downto 0) = decVT(2 downto 0))));
+         hazardVU(i) <= '0';
+         if (matchVU or matchSU) then hazardVU(i) <= '1'; end if;
+         
+         matchVU := lastVUWrite(i) = '1' and
+                    lastVUTarget(i)(4 downto 3) = decSUVectorReg(4 downto 3) and (decSUVectorGroup = '1' or lastVUTarget(i)(2 downto 0) = decSUVectorReg(2 downto 0));
+         matchSU := lastSUWrite(i) = '1' and
+                    lastSUTarget(i)(4 downto 3) = decSUVectorReg(4 downto 3) and (decSUVectorGroup = '1' or lastSUGroup(i) = '1' or lastSUTarget(i)(2 downto 0) = decSUVectorReg(2 downto 0));
+         hazardSU(i) <= '0';
+         if (classSU.vecUse = '1' and classSU.vecWrite = '0' and (matchVU or matchSU)) then hazardSU(i) <= '1'; end if;
+      
+      end loop;
+   end process;
 
    -- fetch vector
    decUseVT             <= decodeVT                when (stall2 = '1') else decVT;            
    decUseVS             <= decodeVS                when (stall2 = '1') else decVS;            
-   decUseTransposeWrite <= decodeTransposeWrite    when (stall2 = '1') else decTransposeWrite;
+   decUseSUVectorReg    <= decodeSUVectorReg       when (stall2 = '1') else decSUVectorReg;
+   decUseSUVectorGroup  <= decodeSUVectorGroup     when (stall2 = '1') else decSUVectorGroup;
    decUseVectorMfcE     <= decodeVectorOffsetMfcE  when (stall2 = '1') else decVectorMfcE;
+   
+   vec_addr_b_1 <= std_logic_vector(decUseVS);
+   vec_addr_b_2 <= std_logic_vector(decUseVT);
    
    process (all)
    begin
    
       for i in 0 to 7 loop
-         
-         vec_addr_b_1(i) <= std_logic_vector(decUseVS);
-         
-         if (decUseTransposeWrite = '1') then
-            vec_addr_b_2(i) <= std_logic_vector(decUseVT(4 downto 3)) & std_logic_vector(to_unsigned(i, 3) + decUseVectorMfcE(3 downto 1));
+         if (decUseSUVectorGroup = '1') then
+            vec_addr_b_3(i) <= std_logic_vector(decUseSUVectorReg(4 downto 3)) & std_logic_vector(to_unsigned(i, 3) + decUseVectorMfcE(3 downto 1));
          else
-            vec_addr_b_2(i) <= std_logic_vector(decUseVT);
+            vec_addr_b_3(i) <= std_logic_vector(decUseSUVectorReg);
          end if;
-      
       end loop;
    
    end process;
    
-   
-
    process (clk1x)
       variable decVectorUpdate : std_logic := '0';
       variable decVectorSelect : unsigned(3 downto 0);
@@ -627,7 +800,10 @@ begin
       
          error_instr     <= '0';
          decVectorUpdate := '0';
-         decVectorSelect := decodeVectorSelect;
+         decVectorSelect := decVectorElement;
+         if (stall2 = '1') then
+            decVectorSelect := decodeVectorElement;
+         end if;
          
          if (stall3 = '0') then
             decodeNew                  <= '0';
@@ -636,18 +812,20 @@ begin
             decode_set_vcc             <= '0';
             decode_set_vce             <= '0';
             
-            decodeLastVectorWrite2     <= decodeLastVectorWrite1;    
-            decodeLastVectorTranspose2 <= decodeLastVectorTranspose1;
-            decodeLastVectorTarget2    <= decodeLastVectorTarget1;   
-            decodeLastVectorWrite3     <= decodeLastVectorWrite2;    
-            decodeLastVectorTranspose3 <= decodeLastVectorTranspose2;
-            decodeLastVectorTarget3    <= decodeLastVectorTarget2;   
+            lastVUWrite(2 to 3)        <= lastVUWrite(1 to 2);
+            lastVUTarget(2 to 3)       <= lastVUTarget(1 to 2);
+            lastSUWrite(2 to 3)        <= lastSUWrite(1 to 2);
+            lastSUGroup(2 to 3)        <= lastSUGroup(1 to 2);
+            lastSUTarget(2 to 3)       <= lastSUTarget(1 to 2);
          end if;
       
          if (ce_1x = '0') then
          
             stall2           <= '0';
             decodeBranchType <= BRANCH_OFF;
+            decodeIsBranch   <= '0';
+            lastVUWrite      <= (others => '0');
+            lastSUWrite      <= (others => '0');
             
          else
          
@@ -672,11 +850,14 @@ begin
                
                   decodeNew               <= '1'; 
                   decVectorUpdate         := '1';
-                  decVectorSelect         := x"0";
                         
 -- synthesis translate_off       
                   pcOld1                  <= PC;
-                  opcode1                 <= opcodeCacheMuxed;
+                  opcode1                 <= opcodeSU;
+                  if (class0.isVU = '1') then opcode1 <= opcodeVU; end if;
+                  opcodeB1                <= opcodeVU;
+                  if (class0.isVU = '1') then opcodeB1 <= opcodeSU; end if;
+                  pair1                   <= issuePair;
 -- synthesis translate_on        
                                              
                   decodeImmData           <= decImmData;   
@@ -696,7 +877,11 @@ begin
                   
                   decodeVT                <= decVT;            
                   decodeVS                <= decVS;            
-                  decodeTransposeWrite    <= decTransposeWrite;
+                  decodeVD                <= decVD;
+                  decodeSUVectorReg       <= decSUVectorReg;
+                  decodeSUVectorGroup     <= decSUVectorGroup;
+                  
+                  decodeIsBranch          <= issueSU and classSU.isBranch;
                   
                   -- operand fetching
                   decodeValue1     <= unsigned(regs1_q_b);
@@ -743,11 +928,14 @@ begin
                   decodeVectorStore7Mode     <= VECTORSTORE7MODETYPE_NONE;
                   decodeVectorStoreMACHigh   <= '0';
                       
-                  decodeLastVectorWrite1     <= '0';
-                  decodeLastVectorTranspose1 <= '0';
-                  decodeLastVectorTarget1    <= decRd;
+                  lastSUWrite(1)             <= issueSU and classSU.vecWrite;
+                  lastSUGroup(1)             <= decSUVectorGroup;
+                  lastSUTarget(1)            <= decSUVectorReg;
+                  lastVUWrite(1)             <= issueVU;
+                  lastVUTarget(1)            <= decVD;
                   
-                  -- decoding opcode specific
+                  -- decoding scalar unit
+                  if (issueSU = '1') then
                   case (to_integer(decOP)) is
          
                      when 16#00# =>
@@ -921,270 +1109,38 @@ begin
                            end if;
                         end if;
                         
-                     when 16#12# => -- COP2/vector
-                        decodeLastVectorWrite1 <= '1';
-                        
-                        if (decSource1(4) = '1') then 
-                           decodeVectorNew <= '1';
-                        end if;
-                        
-                        if (decodeLastVectorWrite1 = '1' and (
-                           (decodeLastVectorTranspose1 = '1' and (decVS(4 downto 3) = decodeLastVectorTarget1(4 downto 3) or decVT(4 downto 3) = decodeLastVectorTarget1(4 downto 3))) or
-                           (decodeLastVectorTranspose1 = '0' and (decVS             = decodeLastVectorTarget1             or decVT             = decodeLastVectorTarget1)))) then
-                              stall2           <= '1';
-                              decodeNew        <= '0';
-                              decodeVectorNew  <= '0';
-                              decodeStallCount <= 2;
-                        elsif (decodeLastVectorWrite2 = '1' and (
-                           (decodeLastVectorTranspose2 = '1' and (decVS(4 downto 3) = decodeLastVectorTarget2(4 downto 3) or decVT(4 downto 3) = decodeLastVectorTarget2(4 downto 3))) or
-                           (decodeLastVectorTranspose2 = '0' and (decVS             = decodeLastVectorTarget2             or decVT             = decodeLastVectorTarget2)))) then
-                              stall2           <= '1';
-                              decodeNew        <= '0';
-                              decodeVectorNew  <= '0';
-                              decodeStallCount <= 1;
-                        elsif (decodeLastVectorWrite3 = '1' and (
-                           (decodeLastVectorTranspose3 = '1' and (decVS(4 downto 3) = decodeLastVectorTarget3(4 downto 3) or decVT(4 downto 3) = decodeLastVectorTarget3(4 downto 3))) or
-                           (decodeLastVectorTranspose3 = '0' and (decVS             = decodeLastVectorTarget3             or decVT             = decodeLastVectorTarget3)))) then
-                              stall2           <= '1';
-                              decodeNew        <= '0';
-                              decodeVectorNew  <= '0';
-                              decodeStallCount <= 0;
-                        end if;
-                        
-                        if (decSource1(4) = '0') then 
-
-                           decodeLastVectorTarget1    <= decRd;
-
-                           case (decSource1(3 downto 0)) is
-                              
-                              when x"0" => --mfc2
-                                 decodeWriteEnable    <= '1';
-                                 decodeResultMux      <= RESULTMUX_VECTOR;
-                              
-                              when x"2" => --cfc2
-                                 decodeWriteEnable       <= '1';
-                                 case (decRd(1 downto 0)) is
-                                    when "00"   => decodeResultMux <= RESULTMUX_VCO;
-                                    when "01"   => decodeResultMux <= RESULTMUX_VCC;
-                                    when others => decodeResultMux <= RESULTMUX_VCE;
-                                 end case;
-                              
-                              when x"4" => --mtc2
-                                 decodeVectorMTC2 <= '1';
-                              
-                              when x"6" => --ctc2
-                                 case (decRd(1 downto 0)) is
-                                    when "00"   => decode_set_vco <= '1';
-                                    when "01"   => decode_set_vcc <= '1';
-                                    when others => decode_set_vce <= '1';
-                                 end case;
-                              
-                              when others =>
-                                 -- synthesis translate_off
-                                 report to_hstring(decOP);
-                                 -- synthesis translate_on
-                                 error_instr  <= '1';    
-                              
-                           end case;
+                     when 16#12# => -- COP2: MFC2, CFC2, MTC2, CTC2
+                        case (decSource1(3 downto 0)) is
                            
-                        else 
-                        
-                           decVectorSelect            := decVectorElement;
-                           decodeVectorNext           <= '1';
-                           decodeLastVectorTarget1    <= decVD;
+                           when x"0" => --mfc2
+                              decodeWriteEnable    <= '1';
+                              decodeResultMux      <= RESULTMUX_VECTOR;
                            
-                           case (to_integer(decFunct)) is
-
-                              when 16#00# => decodeVectorCalcType <= VCALC_VMULF; -- VMULF
-                                 decodeVectorOutputSelect   <= CLAMP_SIGNED;  
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                                 
-                              when 16#01# => decodeVectorCalcType <= VCALC_VMULU; -- VMULU
-                                 decodeVectorOutputSelect   <= CLAMP_VMACU; 
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                                 
-                              when 16#02# => decodeVectorCalcType <= VCALC_VRNDP; -- VRNDP 
-                                 decodeVectorOutputSelect   <= CLAMP_RND;
-                                 decodeVectorSign2          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                              
-                              when 16#03# => decodeVectorCalcType <= VCALC_VMULQ; -- VMULQ
-                                 decodeVectorOutputSelect   <= CLAMP_MPEG; 
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                              
-                              when 16#04# => decodeVectorCalcType <= VCALC_VMUDL; -- VMUDL
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL; 
-                                 decodeVectorStoreMACHigh   <= '1';
-                              
-                              when 16#05# => decodeVectorCalcType <= VCALC_VMUDM; -- VMUDM
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCM;
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                                 
-                              when 16#06# => decodeVectorCalcType <= VCALC_VMUDN; -- VMUDN
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                                 decodeVectorSign2          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                              
-                              when 16#07# => decodeVectorCalcType <= VCALC_VMUDH; -- VMUDH
-                                 decodeVectorOutputSelect   <= CLAMP_SIGNED;
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                                 
-                              when 16#08# => decodeVectorCalcType <= VCALC_VMACF; -- VMACF
-                                 decodeVectorOutputSelect   <= CLAMP_SIGNED;
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                                 
-                              when 16#09# => decodeVectorCalcType <= VCALC_VMACU; -- VMACU
-                                 decodeVectorOutputSelect   <= CLAMP_VMACU;
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                                 
-                              when 16#0A# => decodeVectorCalcType <= VCALC_VRNDN; -- VRNDN
-                                 decodeVectorOutputSelect   <= CLAMP_RND; 
-                                 decodeVectorSign2          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                              
-                              when 16#0B# => decodeVectorCalcType <= VCALC_VMACQ; -- VMACQ  
-                                 decodeVectorOutputSelect   <= CLAMP_MPEG;
-                                 decodeVectorStoreMACHigh   <= '1';
-                              
-                              when 16#0C# => decodeVectorCalcType <= VCALC_VMADL; -- VMADL
-                                 decodeVectorOutputSelect   <= CLAMP_UNSIGNED;
-                                 decodeVectorStoreMACHigh   <= '1';
-                              
-                              when 16#0D# => decodeVectorCalcType <= VCALC_VMADM; -- VMADM
-                                 decodeVectorOutputSelect   <= CLAMP_SIGNED; 
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                              
-                              when 16#0E# => decodeVectorCalcType <= VCALC_VMADN; -- VMADN
-                                 decodeVectorOutputSelect   <= CLAMP_UNSIGNED; 
-                                 decodeVectorSign2          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                                 
-                              when 16#0F# => decodeVectorCalcType <= VCALC_VMADH; -- VMADH
-                                 decodeVectorOutputSelect   <= CLAMP_SIGNED;
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                                 decodeVectorStoreMACHigh   <= '1';
-                              
-                              when 16#10# => decodeVectorCalcType <= VCALC_VADD; -- VADD
-                                 decodeVectorOutputSelect   <= CLAMP_ADDSUB;
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                              
-                              when 16#11# => decodeVectorCalcType <= VCALC_VSUB;  -- VSUB
-                                 decodeVectorOutputSelect   <= CLAMP_ADDSUB;
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                                 
-                              when 16#13# => decodeVectorCalcType <= VCALC_VABS; -- VABS
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                              
-                              when 16#14# => decodeVectorCalcType <= VCALC_VADDC; -- VADDC
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                              
-                              when 16#15# => decodeVectorCalcType <= VCALC_VSUBC; -- VSUBC
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                              
-                              when 16#1D# => decodeVectorCalcType <= VCALC_VSAR; -- VSAR
-                                 case (decVectorElement) is
-                                    when x"8"   => decodeVectorOutputSelect <= OUTPUT_ACCH;
-                                    when x"9"   => decodeVectorOutputSelect <= OUTPUT_ACCM;
-                                    when x"A"   => decodeVectorOutputSelect <= OUTPUT_ACCL;
-                                    when others => decodeVectorOutputSelect <= OUTPUT_ZERO;
-                                 end case;
-                              
-                              when 16#20# => decodeVectorCalcType <= VCALC_VLT;  -- VLT
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                              
-                              when 16#21# => decodeVectorCalcType <= VCALC_VEQ;  -- VEQ
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                                 
-                              when 16#22# => decodeVectorCalcType <= VCALC_VNE;  -- VNE
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-  
-                              when 16#23# => decodeVectorCalcType <= VCALC_VGE;  -- VGE
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                              
-                              when 16#24# => decodeVectorCalcType <= VCALC_VCL;  -- VCL
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                              
-                              when 16#25# => decodeVectorCalcType <= VCALC_VCH;  -- VCH
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                              
-                              when 16#26# => decodeVectorCalcType <= VCALC_VCR;  -- VCR
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                                 decodeVectorSign1          <= '1';
-                                 decodeVectorSign2          <= '1';
-                              
-                              when 16#27# => decodeVectorCalcType <= VCALC_VMRG; -- VMRG
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                              
-                              when 16#28# => decodeVectorCalcType <= VCALC_VAND; -- VAND
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                                 
-                              when 16#29# => decodeVectorCalcType <= VCALC_VNAND;-- VNAND
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                                 
-                              when 16#2A# => decodeVectorCalcType <= VCALC_VOR;  -- VOR
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                                 
-                              when 16#2B# => decodeVectorCalcType <= VCALC_VNOR; -- VNOR
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                                 
-                              when 16#2C# => decodeVectorCalcType <= VCALC_VXOR; -- VXOR
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                                 
-                              when 16#2D# => decodeVectorCalcType <= VCALC_VNXOR;-- VNXOR
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                              
-                              when 16#30# => decodeVectorCalcType <= VCALC_VRCP;  -- VRCP
-                              when 16#31# => decodeVectorCalcType <= VCALC_VRCPL; -- VRCPL
-                              when 16#32# => decodeVectorCalcType <= VCALC_VRCPH; -- VRCPH
-
-                              when 16#33# => decodeVectorCalcType <= VCALC_VMOV; -- VMOV
-                                 decodeVectorOutputSelect   <= OUTPUT_ACCL;
-                              
-                              when 16#34# => decodeVectorCalcType <= VCALC_VSRQ;  -- VSRQ
-                              when 16#35# => decodeVectorCalcType <= VCALC_VSRQL; -- VSRQL
-                              when 16#36# => decodeVectorCalcType <= VCALC_VRSQH; -- VRSQH
-                              
-                              when 16#12# | 16#16# | 16#17# | 16#18# | 16#19# | 16#1A# | 16#1B# | 16#1C# | 16#1E# | 
-                                   16#1F# | 16#2E# | 16#2F# | 16#38# | 16#39# | 16#3A# | 16#3B# | 16#3C# | 16#3D# | 16#3E# => 
-                                 decodeVectorCalcType       <= VCALC_VZERO;
-                                 decodeVectorOutputSelect   <= OUTPUT_ZERO;
-                              
-                              when 16#37# | 16#3F# => decodeVectorCalcType <= VCALC_VNOP; 
-                                 decodeVectorNew  <= '0';
-                                 decodeVectorNext <= '0';
-
-                              when others => -- all coses covered above, should never trigger
-                                 -- synthesis translate_off
-                                 report to_hstring(decOP);
-                                 -- synthesis translate_on
-                                 error_instr  <= '1'; 
-
-                           end case;
-                        
-                        end if;
+                           when x"2" => --cfc2
+                              decodeWriteEnable       <= '1';
+                              case (decRd(1 downto 0)) is
+                                 when "00"   => decodeResultMux <= RESULTMUX_VCO;
+                                 when "01"   => decodeResultMux <= RESULTMUX_VCC;
+                                 when others => decodeResultMux <= RESULTMUX_VCE;
+                              end case;
+                           
+                           when x"4" => --mtc2
+                              decodeVectorMTC2 <= '1';
+                           
+                           when x"6" => --ctc2
+                              case (decRd(1 downto 0)) is
+                                 when "00"   => decode_set_vco <= '1';
+                                 when "01"   => decode_set_vcc <= '1';
+                                 when others => decode_set_vce <= '1';
+                              end case;
+                           
+                           when others =>
+                              -- synthesis translate_off
+                              report to_hstring(decOP);
+                              -- synthesis translate_on
+                              error_instr  <= '1';    
+                           
+                        end case;
 
                      when 16#20# => -- LB
                         decodeLoadType       <= LOADTYPE_SBYTE;
@@ -1216,9 +1172,6 @@ begin
                         decodeSaveType       <= SAVETYPE_DWORD;
                      
                      when 16#32# => -- LWC2
-                        decodeLastVectorWrite1     <= '1';
-                        decodeLastVectorTarget1    <= decSource2;
-                     
                         case (to_integer(decRD)) is
                         
                            when 16#00# =>
@@ -1296,7 +1249,6 @@ begin
                               decodeMemOffset            <= resize(signed(decImmData(6 downto 0)) & "0000", 16);
                               decodeVectorAddrWrap8      <= '1';
                               decodeVectorShiftLftEna    <= x"FFFF";   
-                              decodeLastVectorTranspose1 <= '1';    
                               decodeVectorBEShift        <= x"0";                              
                         
                            when others =>
@@ -1308,46 +1260,6 @@ begin
                         end case;
                      
                      when 16#3A# => -- SWC2
-                     
-                        if (decRD = 5x"0B") then
-                        
-                           if (decodeLastVectorWrite1 = '1' and decSource2(4 downto 3) = decodeLastVectorTarget1(4 downto 3)) then
-                              stall2           <= '1';
-                              decodeNew        <= '0';
-                              decodeStallCount <= 2;
-                           elsif (decodeLastVectorWrite2 = '1' and decSource2(4 downto 3) = decodeLastVectorTarget2(4 downto 3)) then
-                              stall2           <= '1';
-                              decodeNew        <= '0';
-                              decodeStallCount <= 1;
-                           elsif (decodeLastVectorWrite3 = '1' and decSource2(4 downto 3) = decodeLastVectorTarget3(4 downto 3)) then
-                              stall2           <= '1';
-                              decodeNew        <= '0';
-                              decodeStallCount <= 0;
-                           end if;
-                        
-                        else
-                     
-                           if (decodeLastVectorWrite1 = '1' and (
-                              (decodeLastVectorTranspose1 = '1' and decSource2(4 downto 3) = decodeLastVectorTarget1(4 downto 3)) or
-                              (decodeLastVectorTranspose1 = '0' and decSource2             = decodeLastVectorTarget1            ))) then
-                                 stall2           <= '1';
-                                 decodeNew        <= '0';
-                                 decodeStallCount <= 2;
-                           elsif (decodeLastVectorWrite2 = '1' and (
-                              (decodeLastVectorTranspose2 = '1' and decSource2(4 downto 3) = decodeLastVectorTarget2(4 downto 3)) or
-                              (decodeLastVectorTranspose2 = '0' and decSource2             = decodeLastVectorTarget2            ))) then
-                                 stall2           <= '1';
-                                 decodeNew        <= '0';
-                                 decodeStallCount <= 1;
-                           elsif (decodeLastVectorWrite3 = '1' and (
-                              (decodeLastVectorTranspose3 = '1' and decSource2(4 downto 3) = decodeLastVectorTarget3(4 downto 3)) or
-                              (decodeLastVectorTranspose3 = '0' and decSource2             = decodeLastVectorTarget3            ))) then
-                                 stall2           <= '1';
-                                 decodeNew        <= '0';
-                                 decodeStallCount <= 0;
-                           end if;
-                           
-                        end if;
                      
                         case (to_integer(decRD)) is
                         
@@ -1491,8 +1403,216 @@ begin
                         error_instr  <= '1';                     
                      
                   end case;
+                  end if; -- issueSU
                   
-                  decodeVectorSelect <= decVectorSelect;
+                  -- decoding vector unit
+                  if (issueVU = '1') then
+                  
+                     decodeVectorNew            <= '1';
+                     decodeVectorNext           <= '1';
+                     
+                     case (to_integer(decVectorFunct)) is
+
+                        when 16#00# => decodeVectorCalcType <= VCALC_VMULF; -- VMULF
+                           decodeVectorOutputSelect   <= CLAMP_SIGNED;  
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                           
+                        when 16#01# => decodeVectorCalcType <= VCALC_VMULU; -- VMULU
+                           decodeVectorOutputSelect   <= CLAMP_VMACU; 
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                           
+                        when 16#02# => decodeVectorCalcType <= VCALC_VRNDP; -- VRNDP 
+                           decodeVectorOutputSelect   <= CLAMP_RND;
+                           decodeVectorSign2          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                        
+                        when 16#03# => decodeVectorCalcType <= VCALC_VMULQ; -- VMULQ
+                           decodeVectorOutputSelect   <= CLAMP_MPEG; 
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                        
+                        when 16#04# => decodeVectorCalcType <= VCALC_VMUDL; -- VMUDL
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL; 
+                           decodeVectorStoreMACHigh   <= '1';
+                        
+                        when 16#05# => decodeVectorCalcType <= VCALC_VMUDM; -- VMUDM
+                           decodeVectorOutputSelect   <= OUTPUT_ACCM;
+                           decodeVectorSign1          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                           
+                        when 16#06# => decodeVectorCalcType <= VCALC_VMUDN; -- VMUDN
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                           decodeVectorSign2          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                        
+                        when 16#07# => decodeVectorCalcType <= VCALC_VMUDH; -- VMUDH
+                           decodeVectorOutputSelect   <= CLAMP_SIGNED;
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                           
+                        when 16#08# => decodeVectorCalcType <= VCALC_VMACF; -- VMACF
+                           decodeVectorOutputSelect   <= CLAMP_SIGNED;
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                           
+                        when 16#09# => decodeVectorCalcType <= VCALC_VMACU; -- VMACU
+                           decodeVectorOutputSelect   <= CLAMP_VMACU;
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                           
+                        when 16#0A# => decodeVectorCalcType <= VCALC_VRNDN; -- VRNDN
+                           decodeVectorOutputSelect   <= CLAMP_RND; 
+                           decodeVectorSign2          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                        
+                        when 16#0B# => decodeVectorCalcType <= VCALC_VMACQ; -- VMACQ  
+                           decodeVectorOutputSelect   <= CLAMP_MPEG;
+                           decodeVectorStoreMACHigh   <= '1';
+                        
+                        when 16#0C# => decodeVectorCalcType <= VCALC_VMADL; -- VMADL
+                           decodeVectorOutputSelect   <= CLAMP_UNSIGNED;
+                           decodeVectorStoreMACHigh   <= '1';
+                        
+                        when 16#0D# => decodeVectorCalcType <= VCALC_VMADM; -- VMADM
+                           decodeVectorOutputSelect   <= CLAMP_SIGNED; 
+                           decodeVectorSign1          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                        
+                        when 16#0E# => decodeVectorCalcType <= VCALC_VMADN; -- VMADN
+                           decodeVectorOutputSelect   <= CLAMP_UNSIGNED; 
+                           decodeVectorSign2          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                           
+                        when 16#0F# => decodeVectorCalcType <= VCALC_VMADH; -- VMADH
+                           decodeVectorOutputSelect   <= CLAMP_SIGNED;
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                           decodeVectorStoreMACHigh   <= '1';
+                        
+                        when 16#10# => decodeVectorCalcType <= VCALC_VADD; -- VADD
+                           decodeVectorOutputSelect   <= CLAMP_ADDSUB;
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                        
+                        when 16#11# => decodeVectorCalcType <= VCALC_VSUB;  -- VSUB
+                           decodeVectorOutputSelect   <= CLAMP_ADDSUB;
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                           
+                        when 16#13# => decodeVectorCalcType <= VCALC_VABS; -- VABS
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                        
+                        when 16#14# => decodeVectorCalcType <= VCALC_VADDC; -- VADDC
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                        
+                        when 16#15# => decodeVectorCalcType <= VCALC_VSUBC; -- VSUBC
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                        
+                        when 16#1D# => decodeVectorCalcType <= VCALC_VSAR; -- VSAR
+                           case (decVectorElement) is
+                              when x"8"   => decodeVectorOutputSelect <= OUTPUT_ACCH;
+                              when x"9"   => decodeVectorOutputSelect <= OUTPUT_ACCM;
+                              when x"A"   => decodeVectorOutputSelect <= OUTPUT_ACCL;
+                              when others => decodeVectorOutputSelect <= OUTPUT_ZERO;
+                           end case;
+                        
+                        when 16#20# => decodeVectorCalcType <= VCALC_VLT;  -- VLT
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                        
+                        when 16#21# => decodeVectorCalcType <= VCALC_VEQ;  -- VEQ
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                           
+                        when 16#22# => decodeVectorCalcType <= VCALC_VNE;  -- VNE
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+  
+                        when 16#23# => decodeVectorCalcType <= VCALC_VGE;  -- VGE
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                        
+                        when 16#24# => decodeVectorCalcType <= VCALC_VCL;  -- VCL
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                        
+                        when 16#25# => decodeVectorCalcType <= VCALC_VCH;  -- VCH
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                        
+                        when 16#26# => decodeVectorCalcType <= VCALC_VCR;  -- VCR
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                           decodeVectorSign1          <= '1';
+                           decodeVectorSign2          <= '1';
+                        
+                        when 16#27# => decodeVectorCalcType <= VCALC_VMRG; -- VMRG
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                        
+                        when 16#28# => decodeVectorCalcType <= VCALC_VAND; -- VAND
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                           
+                        when 16#29# => decodeVectorCalcType <= VCALC_VNAND;-- VNAND
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                           
+                        when 16#2A# => decodeVectorCalcType <= VCALC_VOR;  -- VOR
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                           
+                        when 16#2B# => decodeVectorCalcType <= VCALC_VNOR; -- VNOR
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                           
+                        when 16#2C# => decodeVectorCalcType <= VCALC_VXOR; -- VXOR
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                           
+                        when 16#2D# => decodeVectorCalcType <= VCALC_VNXOR;-- VNXOR
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                        
+                        when 16#30# => decodeVectorCalcType <= VCALC_VRCP;  -- VRCP
+                        when 16#31# => decodeVectorCalcType <= VCALC_VRCPL; -- VRCPL
+                        when 16#32# => decodeVectorCalcType <= VCALC_VRCPH; -- VRCPH
+
+                        when 16#33# => decodeVectorCalcType <= VCALC_VMOV; -- VMOV
+                           decodeVectorOutputSelect   <= OUTPUT_ACCL;
+                        
+                        when 16#34# => decodeVectorCalcType <= VCALC_VSRQ;  -- VSRQ
+                        when 16#35# => decodeVectorCalcType <= VCALC_VSRQL; -- VSRQL
+                        when 16#36# => decodeVectorCalcType <= VCALC_VRSQH; -- VRSQH
+                        
+                        when 16#12# | 16#16# | 16#17# | 16#18# | 16#19# | 16#1A# | 16#1B# | 16#1C# | 16#1E# | 
+                             16#1F# | 16#2E# | 16#2F# | 16#38# | 16#39# | 16#3A# | 16#3B# | 16#3C# | 16#3D# | 16#3E# => 
+                           decodeVectorCalcType       <= VCALC_VZERO;
+                           decodeVectorOutputSelect   <= OUTPUT_ZERO;
+                        
+                        when 16#37# | 16#3F# => decodeVectorCalcType <= VCALC_VNOP; 
+                           decodeVectorNew  <= '0';
+                           decodeVectorNext <= '0';
+
+                        when others => -- all coses covered above, should never trigger
+                           -- synthesis translate_off
+                           report to_hstring(decVectorFunct);
+                           -- synthesis translate_on
+                           error_instr  <= '1'; 
+
+                     end case;
+                     
+                  end if; -- issueVU
+                  
+                  -- vector register not available yet: stalls both instructions
+                  for i in 3 downto 1 loop
+                     if ((issueVU = '1' and hazardVU(i) = '1') or (issueSU = '1' and hazardSU(i) = '1')) then
+                        stall2           <= '1';
+                        decodeNew        <= '0';
+                        decodeVectorNew  <= '0';
+                        decodeStallCount <= 3 - i;
+                     end if;
+                  end loop;
                   
                end if; -- fetchReady
       
@@ -1516,7 +1636,8 @@ begin
                decodeVectorValueDiv(15 downto 8) <= vec_data_b_2(to_integer(decVectorSelect(2 downto 0)) * 2 + 1);
             
                for i in 0 to 15 loop
-                  decodeVectorValue1(i) <= vec_data_b_1(i);
+                  decodeVectorValue1(i)  <= vec_data_b_1(i);
+                  decodeSUVectorValue(i) <= vec_data_b_3(i);
                end loop;
             
                case (decVectorSelect) is -- broadcast
@@ -1632,29 +1753,36 @@ begin
    
    ---------------------- branching ------------------
    PCnext       <= PC + 4;
+   PCnextIssue  <= PC + 8 when (issuePair = '1') else PCnext;
    PCnextBranch <= ("000000" & PC) + (decodeImmData & "00");
    
    cmpEqual    <= '1' when (value1 = value2) else '0';
    cmpNegative <= value1(31);
    cmpZero     <= '1' when (value1 = 0) else '0';
    
+   branchTaken <= '0'                                 when (decodeNew = '0') else
+                  '1'                                 when (decodeBranchType = BRANCH_ALWAYS_REG) else
+                  '1'                                 when (decodeBranchType = BRANCH_JUMPIMM) else
+                  '1'                                 when (decodeBranchType = BRANCH_BRANCH_BGEZ and (cmpZero = '1' or cmpNegative = '0'))  else
+                  '1'                                 when (decodeBranchType = BRANCH_BRANCH_BLTZ and cmpNegative = '1')                     else
+                  '1'                                 when (decodeBranchType = BRANCH_BRANCH_BEQ  and cmpEqual = '1')                        else
+                  '1'                                 when (decodeBranchType = BRANCH_BRANCH_BNE  and cmpEqual = '0')                        else
+                  '1'                                 when (decodeBranchType = BRANCH_BRANCH_BLEZ and (cmpZero = '1' or cmpNegative = '1'))  else
+                  '1'                                 when (decodeBranchType = BRANCH_BRANCH_BGTZ and (cmpZero = '0' and cmpNegative = '0')) else
+                  '0';
+   
+   -- the delay slot is never paired, so PC always points to the delay slot when a branch is executed
    FetchAddr   <= PC                                  when (fetchNew = '0' or stall > 0) else
-                  PCnext                              when (decodeNew = '0') else
+                  PCnextIssue                         when (branchTaken = '0') else
                   value1(11 downto 0)                 when (decodeBranchType = BRANCH_ALWAYS_REG) else
                   decodeJumpTarget(9 downto 0) & "00" when (decodeBranchType = BRANCH_JUMPIMM) else
-                  PCnextBranch(11 downto 0)           when (decodeBranchType = BRANCH_BRANCH_BGEZ and (cmpZero = '1' or cmpNegative = '0'))  else
-                  PCnextBranch(11 downto 0)           when (decodeBranchType = BRANCH_BRANCH_BLTZ and cmpNegative = '1')                     else
-                  PCnextBranch(11 downto 0)           when (decodeBranchType = BRANCH_BRANCH_BEQ  and cmpEqual = '1')                        else
-                  PCnextBranch(11 downto 0)           when (decodeBranchType = BRANCH_BRANCH_BNE  and cmpEqual = '0')                        else
-                  PCnextBranch(11 downto 0)           when (decodeBranchType = BRANCH_BRANCH_BLEZ and (cmpZero = '1' or cmpNegative = '1'))  else
-                  PCnextBranch(11 downto 0)           when (decodeBranchType = BRANCH_BRANCH_BGTZ and (cmpZero = '0' and cmpNegative = '0')) else
-                  PCnext;     
+                  PCnextBranch(11 downto 0);
   
    ---------------------- MFC2 muxing ------------------
    
-   MFC2_value <= decodeVectorValue1(14) & decodeVectorValue1(1) when (decodeVectorMfcE = x"F") else
-                 decodeVectorValue1(to_integer(decodeVectorMfcE) - 1) & decodeVectorValue1(to_integer(decodeVectorMfcE) + 2) when (decodeVectorMfcE(0) = '1') else 
-                 decodeVectorValue1(to_integer(decodeVectorMfcE) + 1) & decodeVectorValue1(to_integer(decodeVectorMfcE));
+   MFC2_value <= decodeSUVectorValue(14) & decodeSUVectorValue(1) when (decodeVectorMfcE = x"F") else
+                 decodeSUVectorValue(to_integer(decodeVectorMfcE) - 1) & decodeSUVectorValue(to_integer(decodeVectorMfcE) + 2) when (decodeVectorMfcE(0) = '1') else 
+                 decodeSUVectorValue(to_integer(decodeVectorMfcE) + 1) & decodeSUVectorValue(to_integer(decodeVectorMfcE));
  
    ---------------------- result muxing ------------------
    resultDataMuxed <= calcResult_shiftL                  when (decodeResultMux = RESULTMUX_SHIFTLEFT)  else
@@ -1686,26 +1814,26 @@ begin
    begin
    
       for i in 0 to 7 loop
-         exe_dmem_sort((i * 2) + 1) <= decodeVectorValue2((i * 2) + 0);
-         exe_dmem_sort((i * 2) + 0) <= decodeVectorValue2((i * 2) + 1);         
+         exe_dmem_sort((i * 2) + 1) <= decodeSUVectorValue((i * 2) + 0);
+         exe_dmem_sort((i * 2) + 0) <= decodeSUVectorValue((i * 2) + 1);         
       end loop;
       
-      exe_dmem_sort7(0 ) <= decodeVectorValue2(1 )(6 downto 0) & decodeVectorValue2(0 )(7);
-      exe_dmem_sort7(1 ) <= decodeVectorValue2(0 )(6 downto 0) & decodeVectorValue2(3 )(7);
-      exe_dmem_sort7(2 ) <= decodeVectorValue2(3 )(6 downto 0) & decodeVectorValue2(2 )(7);
-      exe_dmem_sort7(3 ) <= decodeVectorValue2(2 )(6 downto 0) & decodeVectorValue2(5 )(7);
-      exe_dmem_sort7(4 ) <= decodeVectorValue2(5 )(6 downto 0) & decodeVectorValue2(4 )(7);
-      exe_dmem_sort7(5 ) <= decodeVectorValue2(4 )(6 downto 0) & decodeVectorValue2(7 )(7);
-      exe_dmem_sort7(6 ) <= decodeVectorValue2(7 )(6 downto 0) & decodeVectorValue2(6 )(7);
-      exe_dmem_sort7(7 ) <= decodeVectorValue2(6 )(6 downto 0) & decodeVectorValue2(9 )(7);
-      exe_dmem_sort7(8 ) <= decodeVectorValue2(9 )(6 downto 0) & decodeVectorValue2(8 )(7);
-      exe_dmem_sort7(9 ) <= decodeVectorValue2(8 )(6 downto 0) & decodeVectorValue2(11)(7);
-      exe_dmem_sort7(10) <= decodeVectorValue2(11)(6 downto 0) & decodeVectorValue2(10)(7);
-      exe_dmem_sort7(11) <= decodeVectorValue2(10)(6 downto 0) & decodeVectorValue2(13)(7);
-      exe_dmem_sort7(12) <= decodeVectorValue2(13)(6 downto 0) & decodeVectorValue2(12)(7);
-      exe_dmem_sort7(13) <= decodeVectorValue2(12)(6 downto 0) & decodeVectorValue2(15)(7);
-      exe_dmem_sort7(14) <= decodeVectorValue2(15)(6 downto 0) & decodeVectorValue2(14)(7);
-      exe_dmem_sort7(15) <= decodeVectorValue2(14)(6 downto 0) & decodeVectorValue2(1 )(7);
+      exe_dmem_sort7(0 ) <= decodeSUVectorValue(1 )(6 downto 0) & decodeSUVectorValue(0 )(7);
+      exe_dmem_sort7(1 ) <= decodeSUVectorValue(0 )(6 downto 0) & decodeSUVectorValue(3 )(7);
+      exe_dmem_sort7(2 ) <= decodeSUVectorValue(3 )(6 downto 0) & decodeSUVectorValue(2 )(7);
+      exe_dmem_sort7(3 ) <= decodeSUVectorValue(2 )(6 downto 0) & decodeSUVectorValue(5 )(7);
+      exe_dmem_sort7(4 ) <= decodeSUVectorValue(5 )(6 downto 0) & decodeSUVectorValue(4 )(7);
+      exe_dmem_sort7(5 ) <= decodeSUVectorValue(4 )(6 downto 0) & decodeSUVectorValue(7 )(7);
+      exe_dmem_sort7(6 ) <= decodeSUVectorValue(7 )(6 downto 0) & decodeSUVectorValue(6 )(7);
+      exe_dmem_sort7(7 ) <= decodeSUVectorValue(6 )(6 downto 0) & decodeSUVectorValue(9 )(7);
+      exe_dmem_sort7(8 ) <= decodeSUVectorValue(9 )(6 downto 0) & decodeSUVectorValue(8 )(7);
+      exe_dmem_sort7(9 ) <= decodeSUVectorValue(8 )(6 downto 0) & decodeSUVectorValue(11)(7);
+      exe_dmem_sort7(10) <= decodeSUVectorValue(11)(6 downto 0) & decodeSUVectorValue(10)(7);
+      exe_dmem_sort7(11) <= decodeSUVectorValue(10)(6 downto 0) & decodeSUVectorValue(13)(7);
+      exe_dmem_sort7(12) <= decodeSUVectorValue(13)(6 downto 0) & decodeSUVectorValue(12)(7);
+      exe_dmem_sort7(13) <= decodeSUVectorValue(12)(6 downto 0) & decodeSUVectorValue(15)(7);
+      exe_dmem_sort7(14) <= decodeSUVectorValue(15)(6 downto 0) & decodeSUVectorValue(14)(7);
+      exe_dmem_sort7(15) <= decodeSUVectorValue(14)(6 downto 0) & decodeSUVectorValue(1 )(7);
       
       -- vector write enables
       vectorEnableLeftshift := decodeVectorShiftEnable sll to_integer(calcMemAddr(3 downto 0));
@@ -1994,6 +2122,8 @@ begin
 -- synthesis translate_off
                   pcOld2                  <= pcOld1;  
                   opcode2                 <= opcode1;
+                  opcodeB2                <= opcodeB1;
+                  pair2                   <= pair1;
 -- synthesis translate_on  
                         
                   resultData              <= resultDataMuxed;    
@@ -2025,15 +2155,14 @@ begin
                   
                   executeVectorMTC2     <= decodeVectorMTC2;
                   if (decodeVectorMTC2 = '1') then
-                     executeVectorNew     <= '1';
-                     executeVectorTarget  <= decodeRD;
+                     executeVectorReadTarget <= decodeRD;
                   end if;
                   
                end if;
                
                if (decodeVectorNew = '1') then
                   executeVectorNew      <= '1';
-                  executeVectorTarget   <= decodeShamt;
+                  executeVectorTarget   <= decodeVD;
                end if;
                 
             end if; -- stall
@@ -2070,7 +2199,8 @@ begin
       if (rising_edge(clk1x)) then
       
          writebackWriteEnable <= '0';
-         vec_writeEna         <= (others => '0');
+         vecSU_writeEna       <= (others => '0');
+         vecVU_writeEna       <= (others => '0');
       
          if (ce_1x = '0') then
          
@@ -2090,6 +2220,8 @@ begin
             -- synthesis translate_off
             pcOld3                       <= pcOld2;
             opcode3                      <= opcode2;
+            opcodeB3                     <= opcodeB2;
+            pair3                        <= pair2;
             -- synthesis translate_on
                
                writebackTarget              <= resultTarget;
@@ -2131,71 +2263,72 @@ begin
                -- vector writeback
                if (executeVectorReadEnable = '1') then
                   
-                  vec_writeEna <= executeVectorBE;
+                  vecSU_writeEna <= executeVectorBE;
                
                   for i in 0 to 7 loop
                      if (executeVectorTranspose = '1') then
-                        vec_addr_a(i)(4 downto 3) <= std_logic_vector(executeVectorReadTarget(4 downto 3));
-                        vec_addr_a(i)(2 downto 0) <= std_logic_vector(to_unsigned(i, 3) + executeVectorMfcE(3 downto 1));
+                        vecSU_addr(i)(4 downto 3) <= std_logic_vector(executeVectorReadTarget(4 downto 3));
+                        vecSU_addr(i)(2 downto 0) <= std_logic_vector(to_unsigned(i, 3) + executeVectorMfcE(3 downto 1));
                      else
-                        vec_addr_a(i) <= std_logic_vector(executeVectorReadTarget);
+                        vecSU_addr(i) <= std_logic_vector(executeVectorReadTarget);
                      end if;
                   end loop;
                   
                   for i in 0 to 7 loop
-                     vec_writeEna((i * 2) + 1) <= executeVectorBE((i * 2) + 0);
-                     vec_writeEna((i * 2) + 0) <= executeVectorBE((i * 2) + 1);
+                     vecSU_writeEna((i * 2) + 1) <= executeVectorBE((i * 2) + 0);
+                     vecSU_writeEna((i * 2) + 0) <= executeVectorBE((i * 2) + 1);
                   
                      if (executeVectorShiftDown = '1') then
-                        vec_data_a((i * 2) + 1) <= '0' & dmem_dataRead(to_integer(executeVectorReadMux((i * 2) + 0)))(7 downto 1);
-                        vec_data_a((i * 2) + 0) <= dmem_dataRead(to_integer(executeVectorReadMux((i * 2) + 0)))(0) & 7x"0";
+                        vecSU_data((i * 2) + 1) <= '0' & dmem_dataRead(to_integer(executeVectorReadMux((i * 2) + 0)))(7 downto 1);
+                        vecSU_data((i * 2) + 0) <= dmem_dataRead(to_integer(executeVectorReadMux((i * 2) + 0)))(0) & 7x"0";
                      else
-                        vec_data_a((i * 2) + 1) <= dmem_dataRead(to_integer(executeVectorReadMux((i * 2) + 0)));
-                        vec_data_a((i * 2) + 0) <= dmem_dataRead(to_integer(executeVectorReadMux((i * 2) + 1)));
+                        vecSU_data((i * 2) + 1) <= dmem_dataRead(to_integer(executeVectorReadMux((i * 2) + 0)));
+                        vecSU_data((i * 2) + 0) <= dmem_dataRead(to_integer(executeVectorReadMux((i * 2) + 1)));
                      end if;
                         
                      if (executeVectorClearLower = '1') then
-                        vec_data_a((i * 2) + 0) <= (others => '0');
+                        vecSU_data((i * 2) + 0) <= (others => '0');
                      end if;
                   end loop;
                   
+               end if;
+               
+               if (executeVectorMTC2 = '1') then
+                  
+                  for i in 0 to 7 loop
+                     vecSU_addr(i)             <= std_logic_vector(executeVectorReadTarget);
+                     vecSU_data((i * 2) + 0) <= executeVectorMTC2Data(7 downto 0);
+                     vecSU_data((i * 2) + 1) <= executeVectorMTC2Data(15 downto 8);
+                  end loop;
+               
+                  if (executeVectorMfcE(0) = '1') then
+                     vecSU_writeEna(to_integer(executeVectorMfcE) - 1) <= '1';
+                     if (executeVectorMfcE < 15) then 
+                        vecSU_writeEna(to_integer(executeVectorMfcE) + 2) <= '1';
+                     end if;
+                  else
+                     vecSU_writeEna(to_integer(executeVectorMfcE))     <= '1';
+                     vecSU_writeEna(to_integer(executeVectorMfcE) + 1) <= '1';
+                  end if;
                end if;
 
             end if; -- executeNew
             
             if (executeVectorNew = '1') then
                
+               vecVU_addr     <= std_logic_vector(executeVectorTarget);
+               vecVU_writeEna <= executeVectorWritebackEna;
+               
                for i in 0 to 7 loop
-                  vec_addr_a(i)             <= std_logic_vector(executeVectorTarget);
-                  vec_writeEna((i * 2) + 0) <= executeVectorWritebackEna(i);
-                  vec_writeEna((i * 2) + 1) <= executeVectorWritebackEna(i);
-                  vec_data_a((i * 2) + 0)   <= executeVectorWritebackData(i)( 7 downto 0);
-                  vec_data_a((i * 2) + 1)   <= executeVectorWritebackData(i)(15 downto 8);
+                  vecVU_data((i * 2) + 0)   <= executeVectorWritebackData(i)( 7 downto 0);
+                  vecVU_data((i * 2) + 1)   <= executeVectorWritebackData(i)(15 downto 8);
                end loop;
                
                if (executeDivSqrtWritebackEna = '1') then
                   for i in 0 to 7 loop
-                     vec_data_a((i * 2) + 0) <= executeDivSqrtWritebackData(7 downto 0);
-                     vec_data_a((i * 2) + 1) <= executeDivSqrtWritebackData(15 downto 8);
+                     vecVU_data((i * 2) + 0) <= executeDivSqrtWritebackData(7 downto 0);
+                     vecVU_data((i * 2) + 1) <= executeDivSqrtWritebackData(15 downto 8);
                   end loop;
-               end if;
-               
-               if (executeVectorMTC2 = '1') then
-                  
-                  for i in 0 to 7 loop
-                     vec_data_a((i * 2) + 0) <= executeVectorMTC2Data(7 downto 0);
-                     vec_data_a((i * 2) + 1) <= executeVectorMTC2Data(15 downto 8);
-                  end loop;
-               
-                  if (executeVectorMfcE(0) = '1') then
-                     vec_writeEna(to_integer(executeVectorMfcE) - 1) <= '1';
-                     if (executeVectorMfcE < 15) then 
-                        vec_writeEna(to_integer(executeVectorMfcE) + 2) <= '1';
-                     end if;
-                  else
-                     vec_writeEna(to_integer(executeVectorMfcE))     <= '1';
-                     vec_writeEna(to_integer(executeVectorMfcE) + 1) <= '1';
-                  end if;
                end if;
                
             end if;
@@ -2209,12 +2342,12 @@ begin
          end if;
          
          if (ss_vreg_we = '1') then
-            vec_writeEna((to_integer(ss_vregs_addr) * 2) + 0) <= '1';
-            vec_writeEna((to_integer(ss_vregs_addr) * 2) + 1) <= '1';
+            vecSU_writeEna((to_integer(ss_vregs_addr) * 2) + 0) <= '1';
+            vecSU_writeEna((to_integer(ss_vregs_addr) * 2) + 1) <= '1';
             for i in 0 to 7 loop
-               vec_addr_a(i)             <= std_logic_vector(ss_regs_addr);
-               vec_data_a((i * 2) + 0)   <= ss_regs_data( 7 downto 0);
-               vec_data_a((i * 2) + 1)   <= ss_regs_data(15 downto 8);
+               vecSU_addr(i)             <= std_logic_vector(ss_regs_addr);
+               vecSU_data((i * 2) + 0)   <= ss_regs_data( 7 downto 0);
+               vecSU_data((i * 2) + 1)   <= ss_regs_data(15 downto 8);
             end loop;
          end if;
 
@@ -2241,6 +2374,8 @@ begin
 
                pcOld4               <= pcOld3;
                opcode4              <= opcode3;
+               opcodeB4             <= opcodeB3;
+               pair4                <= pair3;
                
             end if;
              
@@ -2250,22 +2385,11 @@ begin
             regs(to_integer(writebackTarget)) <= writebackData;
          end if;
          
-         if (vec_writeEna(0 ) = '1') then Vregs(to_integer(unsigned(vec_addr_a(0))), 0)( 7 downto 0) <= unsigned(vec_data_a(0 )); end if;
-         if (vec_writeEna(1 ) = '1') then Vregs(to_integer(unsigned(vec_addr_a(0))), 0)(15 downto 8) <= unsigned(vec_data_a(1 )); end if;
-         if (vec_writeEna(2 ) = '1') then Vregs(to_integer(unsigned(vec_addr_a(1))), 1)( 7 downto 0) <= unsigned(vec_data_a(2 )); end if;
-         if (vec_writeEna(3 ) = '1') then Vregs(to_integer(unsigned(vec_addr_a(1))), 1)(15 downto 8) <= unsigned(vec_data_a(3 )); end if;
-         if (vec_writeEna(4 ) = '1') then Vregs(to_integer(unsigned(vec_addr_a(2))), 2)( 7 downto 0) <= unsigned(vec_data_a(4 )); end if;
-         if (vec_writeEna(5 ) = '1') then Vregs(to_integer(unsigned(vec_addr_a(2))), 2)(15 downto 8) <= unsigned(vec_data_a(5 )); end if;
-         if (vec_writeEna(6 ) = '1') then Vregs(to_integer(unsigned(vec_addr_a(3))), 3)( 7 downto 0) <= unsigned(vec_data_a(6 )); end if;
-         if (vec_writeEna(7 ) = '1') then Vregs(to_integer(unsigned(vec_addr_a(3))), 3)(15 downto 8) <= unsigned(vec_data_a(7 )); end if;
-         if (vec_writeEna(8 ) = '1') then Vregs(to_integer(unsigned(vec_addr_a(4))), 4)( 7 downto 0) <= unsigned(vec_data_a(8 )); end if;
-         if (vec_writeEna(9 ) = '1') then Vregs(to_integer(unsigned(vec_addr_a(4))), 4)(15 downto 8) <= unsigned(vec_data_a(9 )); end if;
-         if (vec_writeEna(10) = '1') then Vregs(to_integer(unsigned(vec_addr_a(5))), 5)( 7 downto 0) <= unsigned(vec_data_a(10)); end if;
-         if (vec_writeEna(11) = '1') then Vregs(to_integer(unsigned(vec_addr_a(5))), 5)(15 downto 8) <= unsigned(vec_data_a(11)); end if;
-         if (vec_writeEna(12) = '1') then Vregs(to_integer(unsigned(vec_addr_a(6))), 6)( 7 downto 0) <= unsigned(vec_data_a(12)); end if;
-         if (vec_writeEna(13) = '1') then Vregs(to_integer(unsigned(vec_addr_a(6))), 6)(15 downto 8) <= unsigned(vec_data_a(13)); end if;
-         if (vec_writeEna(14) = '1') then Vregs(to_integer(unsigned(vec_addr_a(7))), 7)( 7 downto 0) <= unsigned(vec_data_a(14)); end if;
-         if (vec_writeEna(15) = '1') then Vregs(to_integer(unsigned(vec_addr_a(7))), 7)(15 downto 8) <= unsigned(vec_data_a(15)); end if;
+         for i in 0 to 7 loop
+            if (vecSU_writeEna((i * 2) + 0) = '1') then Vregs(to_integer(unsigned(vecSU_addr(i))), i)( 7 downto 0) <= unsigned(vecSU_data((i * 2) + 0)); end if;
+            if (vecSU_writeEna((i * 2) + 1) = '1') then Vregs(to_integer(unsigned(vecSU_addr(i))), i)(15 downto 8) <= unsigned(vecSU_data((i * 2) + 1)); end if;
+            if (vecVU_writeEna(i) = '1') then Vregs(to_integer(unsigned(vecVU_addr)), i) <= unsigned(vecVU_data((i * 2) + 1)) & unsigned(vecVU_data((i * 2) + 0)); end if;
+         end loop;
          
 -- synthesis translate_on
          
@@ -2276,7 +2400,8 @@ begin
 --############################### submodules
 --##############################################################
    
-   exeVectorStartCalc <= decodeVectorNew when (stall3 = '0') else '0';
+   -- when RSP is halted, instructions in decode are dropped and executed again later, so they must not modify accumulator and flags
+   exeVectorStartCalc <= decodeVectorNew when (stall3 = '0' and ce_1x = '1') else '0';
    
    gVectorUnits : for i in 0 to 7 generate
    begin
@@ -2298,7 +2423,7 @@ begin
          VectorValue2          => decodeVectorValue2((i * 2) + 1) & decodeVectorValue2(i * 2),
          element               => decodeVectorElement,
          destElement           => decodeVectorDestEle,
-         rdBit0                => decodeRD(0),
+         rdBit0                => decodeVS(0),
          outputSelect_in       => decodeVectorOutputSelect,
          storeMACHigh          => decodeVectorStoreMACHigh,
          
@@ -2444,6 +2569,11 @@ begin
                write(line_out, string'(" OP ")); 
                write(line_out, to_hstring(opcode4));
                write(line_out, string'(" "));
+               if (pair4 = '1') then -- register changes of both instructions are in the same line
+                  write(line_out, string'("OP2 ")); 
+                  write(line_out, to_hstring(opcodeB4));
+                  write(line_out, string'(" "));
+               end if;
                -- regs
                for i in 0 to 31 loop
                   if (regs(i) /= regs_last(i) or firstExport = '1') then

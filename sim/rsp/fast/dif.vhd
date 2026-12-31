@@ -1,0 +1,6 @@
+library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
+entity dpram_dif_be is generic(addr_width_a,data_width_a,addr_width_b,data_width_b,width_byteena_a,width_byteena_b:integer); port(clock_a:in std_logic; address_a:in std_logic_vector(addr_width_a-1 downto 0); data_a:in std_logic_vector(data_width_a-1 downto 0); wren_a:in std_logic:='0'; byteena_a:in std_logic_vector(width_byteena_a-1 downto 0); q_a:out std_logic_vector(data_width_a-1 downto 0);
+ clock_b:in std_logic; address_b:in std_logic_vector(addr_width_b-1 downto 0); data_b:in std_logic_vector(data_width_b-1 downto 0); wren_b:in std_logic:='0'; byteena_b:in std_logic_vector(width_byteena_b-1 downto 0); q_b:out std_logic_vector(data_width_b-1 downto 0)); end;
+architecture f of dpram_dif_be is type t is array(0 to 1023) of std_logic_vector(31 downto 0); signal m:t:=(others=>(others=>'0'));
+begin process(clock_a) variable a:integer; begin if rising_edge(clock_a) then if not is_x(address_a) then a:=to_integer(unsigned(address_a))*2; if wren_a='1' then if byteena_a(0)='1' then m(a)<=data_a(31 downto 0); end if; if byteena_a(4)='1' then m(a+1)<=data_a(63 downto 32); end if; end if; q_a<=m(a+1)&m(a); end if;
+ if not is_x(address_b) then q_b<=m(to_integer(unsigned(address_b))); end if; end if; end process; end;

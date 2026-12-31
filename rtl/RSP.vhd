@@ -168,10 +168,16 @@ architecture arch of RSP is
    signal mem_data_a                : std_logic_vector(63 downto 0) := (others => '0');
    signal mem_be_a                  : std_logic_vector(7 downto 0) := (others => '0');
    
-   signal imem_address_b            : std_logic_vector(9 downto 0) := (others => '0');    
+   signal imem_address_even         : std_logic_vector(8 downto 0) := (others => '0');    
+   signal imem_address_odd          : std_logic_vector(8 downto 0) := (others => '0');    
    signal imem_wren_a               : std_logic := '0'; 
    signal imem_q_a                  : std_logic_vector(63 downto 0); 
-   signal imem_q_b                  : std_logic_vector(31 downto 0); 
+   
+   type t_imem_word is array(0 to 1) of std_logic_vector(RSPCLASSBITS + 31 downto 0);
+   signal imem_bank_wren_a          : std_logic_vector(0 to 1);
+   signal imem_bank_data_a          : t_imem_word;
+   signal imem_bank_q_a             : t_imem_word;
+   signal imem_bank_q_b             : t_imem_word;
    
    signal dmem_address_b            : std_logic_vector(9 downto 0) := (others => '0');    
    signal dmem_data_b               : std_logic_vector(31 downto 0) := (others => '0');
@@ -299,7 +305,7 @@ begin
  
          elsif (ce = '1') then
          
-            if (SP_STATUS_halt = '0' and imem_wren_a = '1' and mem_address_a = imem_address_b(9 downto 1)) then
+            if (SP_STATUS_halt = '0' and imem_wren_a = '1' and mem_address_a = imem_address_odd) then
                error_Addr <= '1';
             end if;            
             
@@ -697,31 +703,48 @@ begin
    );
    
    -- Memory
-   iIMEM: entity work.dpram_dif_be
-   generic map 
-   ( 
-      addr_width_a    => 9,
-      data_width_a    => 64,
-      addr_width_b    => 10,
-      data_width_b    => 32,
-      width_byteena_a => 8,
-      width_byteena_b => 4
-   )
+   -- IMEM is split in 2 banks for even and odd instructions, so that 2 instructions can be fetched with any alignment
+   -- it's always written with full 32 bit instructions
+   gIMEM: for i in 0 to 1 generate
+      signal bank_data : std_logic_vector(31 downto 0);
+   begin
+   
+      bank_data           <= mem_data_a((i * 32) + 31 downto (i * 32));
+      imem_bank_wren_a(i) <= imem_wren_a and mem_be_a(i * 4);
+      imem_bank_data_a(i) <= RSPclassEncode(byteswap32(unsigned(bank_data))) & bank_data;
+      
+      imem_q_a((i * 32) + 31 downto (i * 32)) <= imem_bank_q_a(i)(31 downto 0);
+   
+   end generate;
+   
+   iIMEM_even: entity work.dpram
+   generic map ( addr_width => 9, data_width => RSPCLASSBITS + 32 )
    port map
    (
       clock_a     => clk1x,
       address_a   => mem_address_a,
-      data_a      => mem_data_a,
-      wren_a      => imem_wren_a,
-      byteena_a   => mem_be_a,
-      q_a         => imem_q_a,
+      data_a      => imem_bank_data_a(0),
+      wren_a      => imem_bank_wren_a(0),
+      q_a         => imem_bank_q_a(0),
       
       clock_b     => clk1x,
-      address_b   => imem_address_b,
-      data_b      => 32x"0",
-      wren_b      => '0',
-      byteena_b   => "0000",
-      q_b         => imem_q_b
+      address_b   => imem_address_even,
+      q_b         => imem_bank_q_b(0)
+   );
+   
+   iIMEM_odd: entity work.dpram
+   generic map ( addr_width => 9, data_width => RSPCLASSBITS + 32 )
+   port map
+   (
+      clock_a     => clk1x,
+      address_a   => mem_address_a,
+      data_a      => imem_bank_data_a(1),
+      wren_a      => imem_bank_wren_a(1),
+      q_a         => imem_bank_q_a(1),
+      
+      clock_b     => clk1x,
+      address_b   => imem_address_odd,
+      q_b         => imem_bank_q_b(1)
    );
    
    dmem_128_data_a <= mem_data_a & mem_data_a;
@@ -764,10 +787,14 @@ begin
    RSP_RDP_reg_addr    <= core_reg_addr;
    RSP_RDP_reg_dataOut <= core_reg_dataWrite;
    
+   assert use2Xclock = '1' report "RSP_core requires clk2x for vector register writeback" severity failure;
+   
    iRSP_core : entity work.RSP_core
    port map
    (
       clk1x                 => clk1x,   
+      clk2x                 => clk2x,   
+      clk2xIndex            => clk2xIndex,   
       ce_1x                 => not SP_STATUS_halt,   
       reset_1x              => reset,
       
@@ -776,8 +803,12 @@ begin
       PC_out                => PC_out,    
       break_out             => break_core,
       
-      imem_addr             => imem_address_b,
-      imem_dataRead         => imem_q_b,
+      imem_addr_even        => imem_address_even,
+      imem_addr_odd         => imem_address_odd,
+      imem_data_even        => imem_bank_q_b(0)(31 downto 0),
+      imem_data_odd         => imem_bank_q_b(1)(31 downto 0),
+      imem_class_even       => RSPclassDecode(imem_bank_q_b(0)(RSPCLASSBITS + 31 downto 32)),
+      imem_class_odd        => RSPclassDecode(imem_bank_q_b(1)(RSPCLASSBITS + 31 downto 32)),
       
       dmem_addr             => dmem_128_address_b,       
       dmem_dataWrite        => dmem_128_data_b,  
