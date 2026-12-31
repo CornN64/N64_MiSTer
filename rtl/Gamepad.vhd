@@ -5,6 +5,10 @@ use IEEE.numeric_std.all;
 use work.pFunctions.all;
 
 entity Gamepad is
+   generic
+   (
+      CYCLES1S             : integer := 62499999 -- clk1x cycles per second - 1
+   );
    port 
    (
       clk1x                : in  std_logic;
@@ -235,7 +239,7 @@ begin
       end case;   
    end process;
               
-   slowNextByteEna <= '1' when (slowcnt = 1986) else '0';
+   slowNextByteEna <= '1' when (slowcnt = scaleClk1x(1986, CYCLES1S)) else '0';
    mouse_selected  <= '1' when (PADTYPE = "111" or (command_padindex = "00" and MOUSETYPE /= "000")) else '0';
 
    sdram_burstcount <= x"01";

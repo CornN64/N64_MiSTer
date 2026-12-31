@@ -8,6 +8,8 @@ use work.pFunctions.all;
 entity RDP_RGBACorrection is
    port 
    (
+      clk1x                   : in  std_logic;
+      trigger                 : in  std_logic;
       settings_poly           : in  tsettings_poly;
       offX                    : in  unsigned(1 downto 0);
       offY                    : in  unsigned(1 downto 0);
@@ -19,7 +21,7 @@ end entity;
 architecture arch of RDP_RGBACorrection is
 
    type tcolor_s18 is array(0 to 3) of signed(17 downto 0);
-   signal shift14_s18 : tcolor_s18;
+   signal shift14_s18 : tcolor_s18 := (others => (others => '0'));
    signal dxshifted   : tcolor_s18;
    signal dyshifted   : tcolor_s18;
 
@@ -28,7 +30,8 @@ architecture arch of RDP_RGBACorrection is
    signal add_y : tcolor_s20;   
    
    type tcolor_s21 is array(0 to 3) of signed(20 downto 0);
-   signal add : tcolor_s21;   
+   signal add   : tcolor_s21;   
+   signal add_1 : tcolor_s21 := (others => (others => '0'));   
    
    type tcolor_s22 is array(0 to 3) of signed(21 downto 0);
    signal sum : tcolor_s22;   
@@ -36,6 +39,18 @@ architecture arch of RDP_RGBACorrection is
    signal cut : tcolor_s18;
 
 begin 
+
+   process (clk1x)
+   begin
+      if rising_edge(clk1x) then
+         if (trigger = '1') then
+            for i in 0 to 3 loop
+               shift14_s18(i) <= InColor(i)(31 downto 14);
+               add_1(i)       <= add(i);
+            end loop;
+         end if;
+      end if;
+   end process;
 
    dxshifted(0) <= settings_poly.shade_DrDx(31 downto 14);
    dxshifted(1) <= settings_poly.shade_DgDx(31 downto 14);
@@ -52,8 +67,6 @@ begin
       
       for i in 0 to 3 loop
       
-         shift14_s18(i) <= InColor(i)(31 downto 14);
-         
          case (offX) is
             when "00" => add_x(i) <= (others => '0');
             when "01" => add_x(i) <= resize(dxshifted(i), 20);
@@ -72,7 +85,7 @@ begin
          
          add(i) <= resize(add_x(i), 21) + resize(add_y(i), 21);
          
-         sum(i) <= resize(shift14_s18(i) & "00", 22) + resize(add(i), 22);
+         sum(i) <= resize(shift14_s18(i) & "00", 22) + resize(add_1(i), 22);
 
          cut(i) <= sum(i)(21 downto 4);
          

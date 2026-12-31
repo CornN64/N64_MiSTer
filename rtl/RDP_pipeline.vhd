@@ -147,16 +147,24 @@ end entity;
 architecture arch of RDP_pipeline is
 
    constant STAGE_INPUT     : integer := 0;
-   constant STAGE_PERSPCOR  : integer := 1;
-   constant STAGE_LOD       : integer := 2;
-   constant STAGE_TEXCOORD  : integer := 3;
-   constant STAGE_TEXFETCH  : integer := 4;
-   constant STAGE_TEXREAD   : integer := 5;
-   constant STAGE_PALETTE   : integer := 6;
-   constant STAGE_TEXSELECT : integer := 7;
-   constant STAGE_COMBINER  : integer := 8;
-   constant STAGE_BLENDER   : integer := 9;
-   constant STAGE_OUTPUT    : integer := 10;
+   constant STAGE_WSLOPE    : integer := 1;
+   constant STAGE_PERSPCOR  : integer := 2;
+   constant STAGE_LODCALC   : integer := 3;
+   constant STAGE_LOD       : integer := 4;
+   constant STAGE_TILE      : integer := 5;
+   constant STAGE_TEXCOORD  : integer := 6;
+   constant STAGE_TEXFETCH  : integer := 7;
+   constant STAGE_TEXREAD   : integer := 8;
+   constant STAGE_TEXSORT   : integer := 9;
+   constant STAGE_PALETTE   : integer := 10;
+   constant STAGE_FILTER    : integer := 11;
+   constant STAGE_TEXSELECT : integer := 12;
+   constant STAGE_COMBINER  : integer := 13;
+   constant STAGE_COMBCUT   : integer := 14;
+   constant STAGE_COVERAGE  : integer := 15;
+   constant STAGE_BLENDER   : integer := 16;
+   constant STAGE_BLENDCUT  : integer := 17;
+   constant STAGE_OUTPUT    : integer := 18;
    
    type t_stage_std is array(0 to STAGE_OUTPUT - 1) of std_logic;
    type t_stage_u64 is array(0 to STAGE_OUTPUT - 1) of unsigned(63 downto 0);
@@ -207,7 +215,9 @@ architecture arch of RDP_pipeline is
    signal step2               : std_logic := '0';
    signal settings_tile0_1    : tsettings_tile := SETTINGSTILEINIT;
    signal settings_tile1_1    : tsettings_tile := SETTINGSTILEINIT;
-   signal settings_tile_1     : tsettings_tile;
+   signal settings_tile0_2    : tsettings_tile := SETTINGSTILEINIT;
+   signal settings_tile1_2    : tsettings_tile := SETTINGSTILEINIT;
+   signal settings_tile_1     : tsettings_tile := SETTINGSTILEINIT;
       
    -- modules 
    signal texture_S_unclamped : signed(18 downto 0) := (others => '0');
@@ -277,6 +287,11 @@ architecture arch of RDP_pipeline is
    signal zResult             : unsigned(15 downto 0);
    signal zResultH            : unsigned(1 downto 0);
    signal zCVGCount           : unsigned(3 downto 0);
+   
+   signal zUsePixel_blend     : std_logic;
+   signal zResult_blend       : unsigned(15 downto 0);
+   signal zResultH_blend      : unsigned(1 downto 0);
+   signal zCVGCount_blend     : unsigned(3 downto 0);
    
    signal lfsr                : unsigned(22 downto 0) := (others => '0');
    
@@ -386,7 +401,7 @@ begin
    
    TextureReadEna <= pipeIn_trigger or step2;
    
-   cvg_sum   <= zCVGCount + ('0' & stage_cvgFB(STAGE_BLENDER));     
+   cvg_sum   <= zCVGCount + ('0' & stage_cvgFB(STAGE_BLENDCUT));     
    
    -- blend div
    process (all)
@@ -443,7 +458,7 @@ begin
    iShiftreg_addr : entity mem.Shiftreg generic map (USE_BRAM => '1', DEPTH => STAGE_PALETTE + 1, BITS => 26)
    port map (clk => clk1x, clk_en => pipeIn_trigger, data_in  => std_logic_vector(pipeIn_addr), unsigned(data_out) => addr_PALETTE);
    
-   iShiftreg_color : entity mem.Shiftreg generic map (USE_BRAM => '1', DEPTH => STAGE_TEXSELECT + 1, BITS => 36)
+   iShiftreg_color : entity mem.Shiftreg generic map (USE_BRAM => '1', DEPTH => STAGE_TEXSELECT, BITS => 36) -- first stage is inside of RDP_RGBACorrection
    port map (clk => clk1x, clk_en => pipeIn_trigger, 
       data_in  => std_logic_vector(corrected_color(3)) & std_logic_vector(corrected_color(2)) & std_logic_vector(corrected_color(1)) & std_logic_vector(corrected_color(0)), 
       unsigned(data_out(35 downto 27)) => corrected_color_TEXSELECT(3),
@@ -463,11 +478,21 @@ begin
                       
          step2        <= '0';
          
+         -- texel 2 tile is looked up in step2, texel 1 tile afterwards at the trigger
+         -- settings_tile_1 is selected one clock ahead, so it comes directly from a register
          if (pipeIn_trigger = '1') then
             settings_tile0_1 <= settings_tile;
+            settings_tile0_2 <= settings_tile0_1;
+            if (settings_otherModes.cycleType(0) = '1') then
+               settings_tile_1 <= settings_tile1_2;
+            else
+               settings_tile_1 <= settings_tile0_1;
+            end if;
          end if;         
          if (step2 = '1') then
             settings_tile1_1 <= settings_tile;
+            settings_tile1_2 <= settings_tile1_1;
+            settings_tile_1  <= settings_tile0_2;
          end if;
          
          lfsr(22 downto 1) <= lfsr(21 downto 0);
@@ -517,82 +542,165 @@ begin
             -- synthesis translate_on
             
             -- ##################################################
+            -- ######### STAGE_WSLOPE #########################
+            -- ##################################################
+            
+            stage_valid(STAGE_WSLOPE)    <= stage_valid(STAGE_INPUT);   
+            stage_addrZ(STAGE_WSLOPE)    <= stage_addrZ(STAGE_INPUT);            
+            stage_x(STAGE_WSLOPE)        <= stage_x(STAGE_INPUT);          
+            stage_y(STAGE_WSLOPE)        <= stage_y(STAGE_INPUT);          
+            stage_cvgValue(STAGE_WSLOPE) <= stage_cvgValue(STAGE_INPUT);   
+            stage_offX(STAGE_WSLOPE)     <= stage_offX(STAGE_INPUT);   
+            stage_offY(STAGE_WSLOPE)     <= stage_offY(STAGE_INPUT);       
+            stage_copySize(STAGE_WSLOPE) <= stage_copySize(STAGE_INPUT);         
+            stage_cvgCount(STAGE_WSLOPE) <= stage_cvgCount(STAGE_INPUT);
+
+            -- synthesis translate_off
+            stage_cvg16(STAGE_WSLOPE)      <= stage_cvg16(STAGE_INPUT);
+            stage_colorFull(STAGE_WSLOPE)  <= stage_colorFull(STAGE_INPUT);
+            stage_STWZ(STAGE_WSLOPE)       <= stage_STWZ(STAGE_INPUT);
+            -- synthesis translate_on                 
+            
+            -- ##################################################
             -- ######### STAGE_PERSPCOR #########################
             -- ##################################################
             
-            stage_valid(STAGE_PERSPCOR)    <= stage_valid(STAGE_INPUT);   
-            stage_addrZ(STAGE_PERSPCOR)    <= stage_addrZ(STAGE_INPUT);            
-            stage_x(STAGE_PERSPCOR)        <= stage_x(STAGE_INPUT);          
-            stage_y(STAGE_PERSPCOR)        <= stage_y(STAGE_INPUT);          
-            stage_cvgValue(STAGE_PERSPCOR) <= stage_cvgValue(STAGE_INPUT);   
-            stage_offX(STAGE_PERSPCOR)     <= stage_offX(STAGE_INPUT);   
-            stage_offY(STAGE_PERSPCOR)     <= stage_offY(STAGE_INPUT);       
-            stage_copySize(STAGE_PERSPCOR) <= stage_copySize(STAGE_INPUT);         
-            stage_cvgCount(STAGE_PERSPCOR) <= stage_cvgCount(STAGE_INPUT);
+            stage_valid(STAGE_PERSPCOR)    <= stage_valid(STAGE_WSLOPE);   
+            stage_addrZ(STAGE_PERSPCOR)    <= stage_addrZ(STAGE_WSLOPE);            
+            stage_x(STAGE_PERSPCOR)        <= stage_x(STAGE_WSLOPE);          
+            stage_y(STAGE_PERSPCOR)        <= stage_y(STAGE_WSLOPE);          
+            stage_cvgValue(STAGE_PERSPCOR) <= stage_cvgValue(STAGE_WSLOPE);   
+            stage_offX(STAGE_PERSPCOR)     <= stage_offX(STAGE_WSLOPE);   
+            stage_offY(STAGE_PERSPCOR)     <= stage_offY(STAGE_WSLOPE);       
+            stage_copySize(STAGE_PERSPCOR) <= stage_copySize(STAGE_WSLOPE);         
+            stage_cvgCount(STAGE_PERSPCOR) <= stage_cvgCount(STAGE_WSLOPE);
 
             -- synthesis translate_off
-            stage_cvg16(STAGE_PERSPCOR)      <= stage_cvg16(STAGE_INPUT);
-            stage_colorFull(STAGE_PERSPCOR)  <= stage_colorFull(STAGE_INPUT);
-            stage_STWZ(STAGE_PERSPCOR)       <= stage_STWZ(STAGE_INPUT);
+            stage_cvg16(STAGE_PERSPCOR)      <= stage_cvg16(STAGE_WSLOPE);
+            stage_colorFull(STAGE_PERSPCOR)  <= stage_colorFull(STAGE_WSLOPE);
+            stage_STWZ(STAGE_PERSPCOR)       <= stage_STWZ(STAGE_WSLOPE);
+            -- synthesis translate_on                 
+            
+            -- ##################################################
+            -- ######### STAGE_LODCALC ##############################
+            -- ##################################################
+            
+            stage_valid(STAGE_LODCALC)    <= stage_valid(STAGE_PERSPCOR);   
+            stage_addrZ(STAGE_LODCALC)    <= stage_addrZ(STAGE_PERSPCOR);            
+            stage_x(STAGE_LODCALC)        <= stage_x(STAGE_PERSPCOR);          
+            stage_y(STAGE_LODCALC)        <= stage_y(STAGE_PERSPCOR);          
+            stage_cvgValue(STAGE_LODCALC) <= stage_cvgValue(STAGE_PERSPCOR);   
+            stage_offX(STAGE_LODCALC)     <= stage_offX(STAGE_PERSPCOR);   
+            stage_offY(STAGE_LODCALC)     <= stage_offY(STAGE_PERSPCOR);       
+            stage_copySize(STAGE_LODCALC) <= stage_copySize(STAGE_PERSPCOR);         
+            stage_cvgCount(STAGE_LODCALC) <= stage_cvgCount(STAGE_PERSPCOR);
+            stage_FBcolor(STAGE_LODCALC)  <= FBcolor;
+            stage_cvgFB(STAGE_LODCALC)    <= cvgFB;
+            stage_FBData9(STAGE_LODCALC)  <= FBData9_old;
+            stage_FBData9Z(STAGE_LODCALC) <= FBData9_oldZ;
+
+            -- synthesis translate_off
+            stage_cvg16(STAGE_LODCALC)      <= stage_cvg16(STAGE_PERSPCOR);
+            stage_colorFull(STAGE_LODCALC)  <= stage_colorFull(STAGE_PERSPCOR);
+            stage_STWZ(STAGE_LODCALC)       <= stage_STWZ(STAGE_PERSPCOR);
+            stage_persp(STAGE_LODCALC,0)    <= texture_S_unclamped;
+            stage_persp(STAGE_LODCALC,1)    <= texture_T_unclamped;
+            stage_persp(STAGE_LODCALC,2)    <= texture_S_nextX;
+            stage_persp(STAGE_LODCALC,3)    <= texture_T_nextX;
+            stage_persp(STAGE_LODCALC,4)    <= texture_S_nextY;
+            stage_persp(STAGE_LODCALC,5)    <= texture_T_nextY;
             -- synthesis translate_on                 
             
             -- ##################################################
             -- ######### STAGE_LOD ##############################
             -- ##################################################
             
-            stage_valid(STAGE_LOD)    <= stage_valid(STAGE_PERSPCOR);   
-            stage_addrZ(STAGE_LOD)    <= stage_addrZ(STAGE_PERSPCOR);            
-            stage_x(STAGE_LOD)        <= stage_x(STAGE_PERSPCOR);          
-            stage_y(STAGE_LOD)        <= stage_y(STAGE_PERSPCOR);          
-            stage_cvgValue(STAGE_LOD) <= stage_cvgValue(STAGE_PERSPCOR);   
-            stage_offX(STAGE_LOD)     <= stage_offX(STAGE_PERSPCOR);   
-            stage_offY(STAGE_LOD)     <= stage_offY(STAGE_PERSPCOR);       
-            stage_copySize(STAGE_LOD) <= stage_copySize(STAGE_PERSPCOR);         
-            stage_cvgCount(STAGE_LOD) <= stage_cvgCount(STAGE_PERSPCOR);
+            stage_valid(STAGE_LOD)    <= stage_valid(STAGE_LODCALC);   
+            stage_addrZ(STAGE_LOD)    <= stage_addrZ(STAGE_LODCALC);            
+            stage_x(STAGE_LOD)        <= stage_x(STAGE_LODCALC);          
+            stage_y(STAGE_LOD)        <= stage_y(STAGE_LODCALC);          
+            stage_cvgValue(STAGE_LOD) <= stage_cvgValue(STAGE_LODCALC);   
+            stage_offX(STAGE_LOD)     <= stage_offX(STAGE_LODCALC);   
+            stage_offY(STAGE_LOD)     <= stage_offY(STAGE_LODCALC);       
+            stage_copySize(STAGE_LOD) <= stage_copySize(STAGE_LODCALC);         
+            stage_cvgCount(STAGE_LOD) <= stage_cvgCount(STAGE_LODCALC);
+            stage_FBcolor(STAGE_LOD)  <= stage_FBcolor(STAGE_LODCALC); 
+            stage_cvgFB(STAGE_LOD)    <= stage_cvgFB(STAGE_LODCALC);   
+            stage_FBData9(STAGE_LOD)  <= stage_FBData9(STAGE_LODCALC); 
+            stage_FBData9Z(STAGE_LOD) <= stage_FBData9Z(STAGE_LODCALC);
 
             -- synthesis translate_off
-            stage_cvg16(STAGE_LOD)      <= stage_cvg16(STAGE_PERSPCOR);
-            stage_colorFull(STAGE_LOD)  <= stage_colorFull(STAGE_PERSPCOR);
-            stage_STWZ(STAGE_LOD)       <= stage_STWZ(STAGE_PERSPCOR);
-            stage_persp(STAGE_LOD,0)    <= texture_S_unclamped;
-            stage_persp(STAGE_LOD,1)    <= texture_T_unclamped;
-            stage_persp(STAGE_LOD,2)    <= texture_S_nextX;
-            stage_persp(STAGE_LOD,3)    <= texture_T_nextX;
-            stage_persp(STAGE_LOD,4)    <= texture_S_nextY;
-            stage_persp(STAGE_LOD,5)    <= texture_T_nextY;
+            stage_cvg16(STAGE_LOD)      <= stage_cvg16(STAGE_LODCALC);
+            stage_colorFull(STAGE_LOD)  <= stage_colorFull(STAGE_LODCALC);
+            stage_STWZ(STAGE_LOD)       <= stage_STWZ(STAGE_LODCALC);
+            for i in 0 to 5 loop   
+               stage_persp(STAGE_LOD,i)  <= stage_persp(STAGE_LODCALC,i);
+            end loop;
             -- synthesis translate_on                 
+            
+            -- ##################################################
+            -- ######### STAGE_TILE #########################
+            -- ##################################################
+            
+            stage_valid(STAGE_TILE)    <= stage_valid(STAGE_LOD);       
+            stage_addrZ(STAGE_TILE)    <= stage_addrZ(STAGE_LOD);       
+            stage_x(STAGE_TILE)        <= stage_x(STAGE_LOD);          
+            stage_y(STAGE_TILE)        <= stage_y(STAGE_LOD);          
+            stage_cvgValue(STAGE_TILE) <= stage_cvgValue(STAGE_LOD);   
+            stage_offX(STAGE_TILE)     <= stage_offX(STAGE_LOD);   
+            stage_offY(STAGE_TILE)     <= stage_offY(STAGE_LOD);          
+            stage_copySize(STAGE_TILE) <= stage_copySize(STAGE_LOD);         
+            stage_cvgCount(STAGE_TILE) <= stage_cvgCount(STAGE_LOD);
+            stage_lod_Frac(STAGE_TILE) <= lod_frac;
+            stage_FBcolor(STAGE_TILE)  <= stage_FBcolor(STAGE_LOD); 
+            stage_cvgFB(STAGE_TILE)    <= stage_cvgFB(STAGE_LOD);   
+            stage_FBData9(STAGE_TILE)  <= stage_FBData9(STAGE_LOD); 
+            stage_FBData9Z(STAGE_TILE) <= stage_FBData9Z(STAGE_LOD);
+
+            -- synthesis translate_off
+            stage_cvg16(STAGE_TILE)      <= stage_cvg16(STAGE_LOD);
+            stage_colorFull(STAGE_TILE)  <= stage_colorFull(STAGE_LOD);
+            stage_STWZ(STAGE_TILE)       <= stage_STWZ(STAGE_LOD);
+            stage_texCoord_S(STAGE_TILE) <= texture_S_clamped;
+            stage_texCoord_T(STAGE_TILE) <= texture_T_clamped;
+            stage_tile0(STAGE_TILE)      <= tile0;
+            stage_tile1(STAGE_TILE)      <= tile1;
+            for i in 0 to 5 loop   
+               stage_persp(STAGE_TILE,i)  <= stage_persp(STAGE_LOD,i);
+            end loop;
+            -- synthesis translate_on                     
             
             -- ##################################################
             -- ######### STAGE_TEXCOORD #########################
             -- ##################################################
             
-            stage_valid(STAGE_TEXCOORD)    <= stage_valid(STAGE_LOD);       
-            stage_addrZ(STAGE_TEXCOORD)    <= stage_addrZ(STAGE_LOD);       
-            stage_x(STAGE_TEXCOORD)        <= stage_x(STAGE_LOD);          
-            stage_y(STAGE_TEXCOORD)        <= stage_y(STAGE_LOD);          
-            stage_cvgValue(STAGE_TEXCOORD) <= stage_cvgValue(STAGE_LOD);   
-            stage_offX(STAGE_TEXCOORD)     <= stage_offX(STAGE_LOD);   
-            stage_offY(STAGE_TEXCOORD)     <= stage_offY(STAGE_LOD);          
-            stage_copySize(STAGE_TEXCOORD) <= stage_copySize(STAGE_LOD);         
-            stage_cvgCount(STAGE_TEXCOORD) <= stage_cvgCount(STAGE_LOD);
-            stage_lod_Frac(STAGE_TEXCOORD) <= lod_frac;
-            stage_FBcolor(STAGE_TEXCOORD)  <= FBcolor;
-            stage_cvgFB(STAGE_TEXCOORD)    <= cvgFB;
-            stage_FBData9(STAGE_TEXCOORD)  <= FBData9_old;
-            stage_FBData9Z(STAGE_TEXCOORD) <= FBData9_oldZ;
+            stage_valid(STAGE_TEXCOORD)    <= stage_valid(STAGE_TILE);         
+            stage_addrZ(STAGE_TEXCOORD)    <= stage_addrZ(STAGE_TILE);       
+            stage_x(STAGE_TEXCOORD)        <= stage_x(STAGE_TILE);          
+            stage_y(STAGE_TEXCOORD)        <= stage_y(STAGE_TILE);          
+            stage_cvgValue(STAGE_TEXCOORD) <= stage_cvgValue(STAGE_TILE);   
+            stage_offX(STAGE_TEXCOORD)     <= stage_offX(STAGE_TILE);   
+            stage_offY(STAGE_TEXCOORD)     <= stage_offY(STAGE_TILE);          
+            stage_copySize(STAGE_TEXCOORD) <= stage_copySize(STAGE_TILE);         
+            stage_cvgCount(STAGE_TEXCOORD) <= stage_cvgCount(STAGE_TILE);
+            stage_lod_Frac(STAGE_TEXCOORD) <= stage_lod_Frac(STAGE_TILE);
+            stage_FBcolor(STAGE_TEXCOORD)  <= stage_FBcolor(STAGE_TILE); 
+            stage_cvgFB(STAGE_TEXCOORD)    <= stage_cvgFB(STAGE_TILE);   
+            stage_FBData9(STAGE_TEXCOORD)  <= stage_FBData9(STAGE_TILE); 
+            stage_FBData9Z(STAGE_TEXCOORD) <= stage_FBData9Z(STAGE_TILE);
 
             -- synthesis translate_off
-            stage_cvg16(STAGE_TEXCOORD)      <= stage_cvg16(STAGE_LOD);
-            stage_colorFull(STAGE_TEXCOORD)  <= stage_colorFull(STAGE_LOD);
-            stage_STWZ(STAGE_TEXCOORD)       <= stage_STWZ(STAGE_LOD);
-            stage_texCoord_S(STAGE_TEXCOORD) <= texture_S_clamped;
-            stage_texCoord_T(STAGE_TEXCOORD) <= texture_T_clamped;
-            stage_tile0(STAGE_TEXCOORD)      <= tile0;
-            stage_tile1(STAGE_TEXCOORD)      <= tile1;
+            stage_cvg16(STAGE_TEXCOORD)       <= stage_cvg16(STAGE_TILE);
+            stage_colorFull(STAGE_TEXCOORD)   <= stage_colorFull(STAGE_TILE);
+            stage_STWZ(STAGE_TEXCOORD)        <= stage_STWZ(STAGE_TILE);
+            stage_texCoord_S(STAGE_TEXCOORD)  <= stage_texCoord_S(STAGE_TILE);
+            stage_texCoord_T(STAGE_TEXCOORD)  <= stage_texCoord_T(STAGE_TILE);
+            stage_tile0(STAGE_TEXCOORD)       <= stage_tile0(STAGE_TILE);   
+            stage_tile1(STAGE_TEXCOORD)       <= stage_tile1(STAGE_TILE);      
             for i in 0 to 5 loop   
-               stage_persp(STAGE_TEXCOORD,i)  <= stage_persp(STAGE_LOD,i);
+               stage_persp(STAGE_TEXCOORD,i)  <= stage_persp(STAGE_TILE,i);
             end loop;
-            -- synthesis translate_on                     
+            -- synthesis translate_on         
             
             -- ##################################################
             -- ######### STAGE_TEXFETCH #########################
@@ -674,44 +782,129 @@ begin
             -- synthesis translate_on         
             
             -- ##################################################
+            -- ######### STAGE_TEXSORT  #########################
+            -- ##################################################
+            
+            stage_valid(STAGE_TEXSORT)    <= stage_valid(STAGE_TEXREAD);         
+            stage_addrZ(STAGE_TEXSORT)    <= stage_addrZ(STAGE_TEXREAD);       
+            stage_x(STAGE_TEXSORT)        <= stage_x(STAGE_TEXREAD);          
+            stage_y(STAGE_TEXSORT)        <= stage_y(STAGE_TEXREAD);          
+            stage_cvgValue(STAGE_TEXSORT) <= stage_cvgValue(STAGE_TEXREAD);   
+            stage_offX(STAGE_TEXSORT)     <= stage_offX(STAGE_TEXREAD);   
+            stage_offY(STAGE_TEXSORT)     <= stage_offY(STAGE_TEXREAD);   
+            stage_copySize(STAGE_TEXSORT) <= stage_copySize(STAGE_TEXREAD);
+            stage_cvgCount(STAGE_TEXSORT) <= stage_cvgCount(STAGE_TEXREAD);
+            stage_lod_Frac(STAGE_TEXSORT) <= stage_lod_Frac(STAGE_TEXREAD);
+            stage_FBcolor(STAGE_TEXSORT)  <= stage_FBcolor(STAGE_TEXREAD);
+            stage_cvgFB(STAGE_TEXSORT)    <= stage_cvgFB(STAGE_TEXREAD);
+            stage_FBData9(STAGE_TEXSORT)  <= stage_FBData9(STAGE_TEXREAD);
+            stage_FBData9Z(STAGE_TEXSORT) <= stage_FBData9Z(STAGE_TEXREAD);
+
+            -- synthesis translate_off
+            stage_cvg16(STAGE_TEXSORT)        <= stage_cvg16(STAGE_TEXREAD);
+            stage_colorFull(STAGE_TEXSORT)    <= stage_colorFull(STAGE_TEXREAD);
+            stage_STWZ(STAGE_TEXSORT)         <= stage_STWZ(STAGE_TEXREAD);
+            stage_texCoord_S(STAGE_TEXSORT)   <= stage_texCoord_S(STAGE_TEXREAD);
+            stage_texCoord_T(STAGE_TEXSORT)   <= stage_texCoord_T(STAGE_TEXREAD);
+            stage_texIndex_S0(STAGE_TEXSORT)  <= stage_texIndex_S0(STAGE_TEXREAD);
+            stage_texIndex_SN(STAGE_TEXSORT)  <= stage_texIndex_SN(STAGE_TEXREAD);
+            stage_texIndex_T0(STAGE_TEXSORT)  <= stage_texIndex_T0(STAGE_TEXREAD);
+            stage_texIndex_TN(STAGE_TEXSORT)  <= stage_texIndex_TN(STAGE_TEXREAD);
+            stage2_texIndex_S0(STAGE_TEXSORT) <= stage2_texIndex_S0(STAGE_TEXREAD);
+            stage2_texIndex_SN(STAGE_TEXSORT) <= stage2_texIndex_SN(STAGE_TEXREAD);
+            stage2_texIndex_T0(STAGE_TEXSORT) <= stage2_texIndex_T0(STAGE_TEXREAD);
+            stage2_texIndex_TN(STAGE_TEXSORT) <= stage2_texIndex_TN(STAGE_TEXREAD);
+            stage_texAddr(STAGE_TEXSORT)      <= stage_texAddr(STAGE_TEXREAD);
+            stage2_texAddr(STAGE_TEXSORT)     <= stage2_texAddr(STAGE_TEXREAD);
+            stage_tile0(STAGE_TEXSORT)        <= stage_tile0(STAGE_TEXREAD);   
+            stage_tile1(STAGE_TEXSORT)        <= stage_tile1(STAGE_TEXREAD);   
+            for i in 0 to 5 loop   
+               stage_persp(STAGE_TEXSORT,i)  <= stage_persp(STAGE_TEXREAD,i);
+            end loop;
+            -- synthesis translate_on         
+            
+            -- ##################################################
             -- ######### STAGE_PALETTE  #########################
             -- ##################################################
             
-            stage_valid(STAGE_PALETTE)    <= stage_valid(STAGE_TEXREAD);         
-            stage_addrZ(STAGE_PALETTE)    <= stage_addrZ(STAGE_TEXREAD);       
-            stage_x(STAGE_PALETTE)        <= stage_x(STAGE_TEXREAD);          
-            stage_y(STAGE_PALETTE)        <= stage_y(STAGE_TEXREAD);          
-            stage_cvgValue(STAGE_PALETTE) <= stage_cvgValue(STAGE_TEXREAD);   
-            stage_offX(STAGE_PALETTE)     <= stage_offX(STAGE_TEXREAD);   
-            stage_offY(STAGE_PALETTE)     <= stage_offY(STAGE_TEXREAD);   
-            stage_copySize(STAGE_PALETTE) <= stage_copySize(STAGE_TEXREAD);
-            stage_cvgCount(STAGE_PALETTE) <= stage_cvgCount(STAGE_TEXREAD);
-            stage_lod_Frac(STAGE_PALETTE) <= stage_lod_Frac(STAGE_TEXREAD);
-            stage_cvgFB(STAGE_PALETTE)    <= stage_cvgFB(STAGE_TEXREAD); 
-            stage_FBcolor(STAGE_PALETTE)  <= stage_FBcolor(STAGE_TEXREAD);
-            stage_FBData9(STAGE_PALETTE)  <= stage_FBData9(STAGE_TEXREAD);
-            stage_FBData9Z(STAGE_PALETTE) <= stage_FBData9Z(STAGE_TEXREAD);      
+            stage_valid(STAGE_PALETTE)    <= stage_valid(STAGE_TEXSORT);         
+            stage_addrZ(STAGE_PALETTE)    <= stage_addrZ(STAGE_TEXSORT);       
+            stage_x(STAGE_PALETTE)        <= stage_x(STAGE_TEXSORT);          
+            stage_y(STAGE_PALETTE)        <= stage_y(STAGE_TEXSORT);          
+            stage_cvgValue(STAGE_PALETTE) <= stage_cvgValue(STAGE_TEXSORT);   
+            stage_offX(STAGE_PALETTE)     <= stage_offX(STAGE_TEXSORT);   
+            stage_offY(STAGE_PALETTE)     <= stage_offY(STAGE_TEXSORT);   
+            stage_copySize(STAGE_PALETTE) <= stage_copySize(STAGE_TEXSORT);
+            stage_cvgCount(STAGE_PALETTE) <= stage_cvgCount(STAGE_TEXSORT);
+            stage_lod_Frac(STAGE_PALETTE) <= stage_lod_Frac(STAGE_TEXSORT);
+            stage_cvgFB(STAGE_PALETTE)    <= stage_cvgFB(STAGE_TEXSORT); 
+            stage_FBcolor(STAGE_PALETTE)  <= stage_FBcolor(STAGE_TEXSORT);
+            stage_FBData9(STAGE_PALETTE)  <= stage_FBData9(STAGE_TEXSORT);
+            stage_FBData9Z(STAGE_PALETTE) <= stage_FBData9Z(STAGE_TEXSORT);      
 
             -- synthesis translate_off
-            stage_cvg16(STAGE_PALETTE)        <= stage_cvg16(STAGE_TEXREAD);
-            stage_colorFull(STAGE_PALETTE)    <= stage_colorFull(STAGE_TEXREAD);
-            stage_STWZ(STAGE_PALETTE)         <= stage_STWZ(STAGE_TEXREAD);
-            stage_texCoord_S(STAGE_PALETTE)   <= stage_texCoord_S(STAGE_TEXREAD);
-            stage_texCoord_T(STAGE_PALETTE)   <= stage_texCoord_T(STAGE_TEXREAD);
-            stage_texIndex_S0(STAGE_PALETTE)  <= stage_texIndex_S0(STAGE_TEXREAD);
-            stage_texIndex_SN(STAGE_PALETTE)  <= stage_texIndex_SN(STAGE_TEXREAD);
-            stage_texIndex_T0(STAGE_PALETTE)  <= stage_texIndex_T0(STAGE_TEXREAD);
-            stage_texIndex_TN(STAGE_PALETTE)  <= stage_texIndex_TN(STAGE_TEXREAD);            
-            stage2_texIndex_S0(STAGE_PALETTE) <= stage2_texIndex_S0(STAGE_TEXREAD);
-            stage2_texIndex_SN(STAGE_PALETTE) <= stage2_texIndex_SN(STAGE_TEXREAD);
-            stage2_texIndex_T0(STAGE_PALETTE) <= stage2_texIndex_T0(STAGE_TEXREAD);
-            stage2_texIndex_TN(STAGE_PALETTE) <= stage2_texIndex_TN(STAGE_TEXREAD);
-            stage_texAddr(STAGE_PALETTE)      <= stage_texAddr(STAGE_TEXREAD);
-            stage2_texAddr(STAGE_PALETTE)     <= stage2_texAddr(STAGE_TEXREAD);
-            stage_tile0(STAGE_PALETTE)        <= stage_tile0(STAGE_TEXREAD);   
-            stage_tile1(STAGE_PALETTE)        <= stage_tile1(STAGE_TEXREAD);   
+            stage_cvg16(STAGE_PALETTE)        <= stage_cvg16(STAGE_TEXSORT);
+            stage_colorFull(STAGE_PALETTE)    <= stage_colorFull(STAGE_TEXSORT);
+            stage_STWZ(STAGE_PALETTE)         <= stage_STWZ(STAGE_TEXSORT);
+            stage_texCoord_S(STAGE_PALETTE)   <= stage_texCoord_S(STAGE_TEXSORT);
+            stage_texCoord_T(STAGE_PALETTE)   <= stage_texCoord_T(STAGE_TEXSORT);
+            stage_texIndex_S0(STAGE_PALETTE)  <= stage_texIndex_S0(STAGE_TEXSORT);
+            stage_texIndex_SN(STAGE_PALETTE)  <= stage_texIndex_SN(STAGE_TEXSORT);
+            stage_texIndex_T0(STAGE_PALETTE)  <= stage_texIndex_T0(STAGE_TEXSORT);
+            stage_texIndex_TN(STAGE_PALETTE)  <= stage_texIndex_TN(STAGE_TEXSORT);            
+            stage2_texIndex_S0(STAGE_PALETTE) <= stage2_texIndex_S0(STAGE_TEXSORT);
+            stage2_texIndex_SN(STAGE_PALETTE) <= stage2_texIndex_SN(STAGE_TEXSORT);
+            stage2_texIndex_T0(STAGE_PALETTE) <= stage2_texIndex_T0(STAGE_TEXSORT);
+            stage2_texIndex_TN(STAGE_PALETTE) <= stage2_texIndex_TN(STAGE_TEXSORT);
+            stage_texAddr(STAGE_PALETTE)      <= stage_texAddr(STAGE_TEXSORT);
+            stage2_texAddr(STAGE_PALETTE)     <= stage2_texAddr(STAGE_TEXSORT);
+            stage_tile0(STAGE_PALETTE)        <= stage_tile0(STAGE_TEXSORT);   
+            stage_tile1(STAGE_PALETTE)        <= stage_tile1(STAGE_TEXSORT);   
             for i in 0 to 5 loop   
-               stage_persp(STAGE_PALETTE,i)  <= stage_persp(STAGE_TEXREAD,i);
+               stage_persp(STAGE_PALETTE,i)  <= stage_persp(STAGE_TEXSORT,i);
+            end loop;
+            -- synthesis translate_on     
+
+            -- ##################################################
+            -- ######### STAGE_FILTER  #########################
+            -- ##################################################
+            
+            stage_valid(STAGE_FILTER)    <= stage_valid(STAGE_PALETTE);         
+            stage_addr(STAGE_FILTER)     <= addr_PALETTE;
+            stage_addrZ(STAGE_FILTER)    <= stage_addrZ(STAGE_PALETTE);       
+            stage_x(STAGE_FILTER)        <= stage_x(STAGE_PALETTE);          
+            stage_y(STAGE_FILTER)        <= stage_y(STAGE_PALETTE);          
+            stage_cvgValue(STAGE_FILTER) <= stage_cvgValue(STAGE_PALETTE);   
+            stage_offX(STAGE_FILTER)     <= stage_offX(STAGE_PALETTE);   
+            stage_offY(STAGE_FILTER)     <= stage_offY(STAGE_PALETTE);   
+            stage_copySize(STAGE_FILTER) <= stage_copySize(STAGE_PALETTE);
+            stage_cvgCount(STAGE_FILTER) <= stage_cvgCount(STAGE_PALETTE);
+            stage_lod_Frac(STAGE_FILTER) <= stage_lod_Frac(STAGE_PALETTE);
+            stage_cvgFB(STAGE_FILTER)    <= stage_cvgFB(STAGE_PALETTE); 
+            stage_FBcolor(STAGE_FILTER)  <= stage_FBcolor(STAGE_PALETTE);
+            stage_FBData9(STAGE_FILTER)  <= stage_FBData9(STAGE_PALETTE);
+            stage_FBData9Z(STAGE_FILTER) <= stage_FBData9Z(STAGE_PALETTE);      
+
+            -- synthesis translate_off
+            stage_cvg16(STAGE_FILTER)        <= stage_cvg16(STAGE_PALETTE);
+            stage_colorFull(STAGE_FILTER)    <= stage_colorFull(STAGE_PALETTE);
+            stage_STWZ(STAGE_FILTER)         <= stage_STWZ(STAGE_PALETTE);
+            stage_texCoord_S(STAGE_FILTER)   <= stage_texCoord_S(STAGE_PALETTE);
+            stage_texCoord_T(STAGE_FILTER)   <= stage_texCoord_T(STAGE_PALETTE);
+            stage_texIndex_S0(STAGE_FILTER)  <= stage_texIndex_S0(STAGE_PALETTE);
+            stage_texIndex_SN(STAGE_FILTER)  <= stage_texIndex_SN(STAGE_PALETTE);
+            stage_texIndex_T0(STAGE_FILTER)  <= stage_texIndex_T0(STAGE_PALETTE);
+            stage_texIndex_TN(STAGE_FILTER)  <= stage_texIndex_TN(STAGE_PALETTE);            
+            stage2_texIndex_S0(STAGE_FILTER) <= stage2_texIndex_S0(STAGE_PALETTE);
+            stage2_texIndex_SN(STAGE_FILTER) <= stage2_texIndex_SN(STAGE_PALETTE);
+            stage2_texIndex_T0(STAGE_FILTER) <= stage2_texIndex_T0(STAGE_PALETTE);
+            stage2_texIndex_TN(STAGE_FILTER) <= stage2_texIndex_TN(STAGE_PALETTE);
+            stage_texAddr(STAGE_FILTER)      <= stage_texAddr(STAGE_PALETTE);
+            stage2_texAddr(STAGE_FILTER)     <= stage2_texAddr(STAGE_PALETTE);
+            stage_tile0(STAGE_FILTER)        <= stage_tile0(STAGE_PALETTE);   
+            stage_tile1(STAGE_FILTER)        <= stage_tile1(STAGE_PALETTE);   
+            for i in 0 to 5 loop   
+               stage_persp(STAGE_FILTER,i)  <= stage_persp(STAGE_PALETTE,i);
             end loop;
             -- synthesis translate_on     
 
@@ -719,40 +912,40 @@ begin
             -- ######### STAGE_TEXSELECT  #########################
             -- ##################################################
             
-            stage_valid(STAGE_TEXSELECT)    <= stage_valid(STAGE_PALETTE); 
-            stage_addr(STAGE_TEXSELECT)     <= addr_PALETTE;               
-            stage_addrZ(STAGE_TEXSELECT)    <= stage_addrZ(STAGE_PALETTE);       
-            stage_x(STAGE_TEXSELECT)        <= stage_x(STAGE_PALETTE);          
-            stage_y(STAGE_TEXSELECT)        <= stage_y(STAGE_PALETTE);          
-            stage_cvgValue(STAGE_TEXSELECT) <= stage_cvgValue(STAGE_PALETTE);   
-            stage_offX(STAGE_TEXSELECT)     <= stage_offX(STAGE_PALETTE);   
-            stage_offY(STAGE_TEXSELECT)     <= stage_offY(STAGE_PALETTE);   
-            stage_copySize(STAGE_TEXSELECT) <= stage_copySize(STAGE_PALETTE);
-            stage_cvgCount(STAGE_TEXSELECT) <= stage_cvgCount(STAGE_PALETTE);
-            stage_lod_Frac(STAGE_TEXSELECT) <= stage_lod_Frac(STAGE_PALETTE);
-            stage_cvgFB(STAGE_TEXSELECT)    <= stage_cvgFB(STAGE_PALETTE); 
-            stage_FBcolor(STAGE_TEXSELECT)  <= stage_FBcolor(STAGE_PALETTE);
-            stage_FBData9(STAGE_TEXSELECT)  <= stage_FBData9(STAGE_PALETTE);
-            stage_FBData9Z(STAGE_TEXSELECT) <= stage_FBData9Z(STAGE_PALETTE);      
+            stage_valid(STAGE_TEXSELECT)    <= stage_valid(STAGE_FILTER); 
+            stage_addr(STAGE_TEXSELECT)     <= stage_addr(STAGE_FILTER);               
+            stage_addrZ(STAGE_TEXSELECT)    <= stage_addrZ(STAGE_FILTER);       
+            stage_x(STAGE_TEXSELECT)        <= stage_x(STAGE_FILTER);          
+            stage_y(STAGE_TEXSELECT)        <= stage_y(STAGE_FILTER);          
+            stage_cvgValue(STAGE_TEXSELECT) <= stage_cvgValue(STAGE_FILTER);   
+            stage_offX(STAGE_TEXSELECT)     <= stage_offX(STAGE_FILTER);   
+            stage_offY(STAGE_TEXSELECT)     <= stage_offY(STAGE_FILTER);   
+            stage_copySize(STAGE_TEXSELECT) <= stage_copySize(STAGE_FILTER);
+            stage_cvgCount(STAGE_TEXSELECT) <= stage_cvgCount(STAGE_FILTER);
+            stage_lod_Frac(STAGE_TEXSELECT) <= stage_lod_Frac(STAGE_FILTER);
+            stage_cvgFB(STAGE_TEXSELECT)    <= stage_cvgFB(STAGE_FILTER); 
+            stage_FBcolor(STAGE_TEXSELECT)  <= stage_FBcolor(STAGE_FILTER);
+            stage_FBData9(STAGE_TEXSELECT)  <= stage_FBData9(STAGE_FILTER);
+            stage_FBData9Z(STAGE_TEXSELECT) <= stage_FBData9Z(STAGE_FILTER);      
 
             -- synthesis translate_off
-            stage_cvg16(STAGE_TEXSELECT)        <= stage_cvg16(STAGE_PALETTE);
-            stage_colorFull(STAGE_TEXSELECT)    <= stage_colorFull(STAGE_PALETTE);
-            stage_STWZ(STAGE_TEXSELECT)         <= stage_STWZ(STAGE_PALETTE);
-            stage_texCoord_S(STAGE_TEXSELECT)   <= stage_texCoord_S(STAGE_PALETTE);
-            stage_texCoord_T(STAGE_TEXSELECT)   <= stage_texCoord_T(STAGE_PALETTE);
-            stage_texIndex_S0(STAGE_TEXSELECT)  <= stage_texIndex_S0(STAGE_PALETTE);
-            stage_texIndex_SN(STAGE_TEXSELECT)  <= stage_texIndex_SN(STAGE_PALETTE);
-            stage_texIndex_T0(STAGE_TEXSELECT)  <= stage_texIndex_T0(STAGE_PALETTE);
-            stage_texIndex_TN(STAGE_TEXSELECT)  <= stage_texIndex_TN(STAGE_PALETTE);            
-            stage2_texIndex_S0(STAGE_TEXSELECT) <= stage2_texIndex_S0(STAGE_PALETTE);
-            stage2_texIndex_SN(STAGE_TEXSELECT) <= stage2_texIndex_SN(STAGE_PALETTE);
-            stage2_texIndex_T0(STAGE_TEXSELECT) <= stage2_texIndex_T0(STAGE_PALETTE);
-            stage2_texIndex_TN(STAGE_TEXSELECT) <= stage2_texIndex_TN(STAGE_PALETTE);
-            stage_texAddr(STAGE_TEXSELECT)      <= stage_texAddr(STAGE_PALETTE);
-            stage2_texAddr(STAGE_TEXSELECT)     <= stage2_texAddr(STAGE_PALETTE);
-            stage_tile0(STAGE_TEXSELECT)        <= stage_tile0(STAGE_PALETTE);   
-            stage_tile1(STAGE_TEXSELECT)        <= stage_tile1(STAGE_PALETTE);   
+            stage_cvg16(STAGE_TEXSELECT)        <= stage_cvg16(STAGE_FILTER);
+            stage_colorFull(STAGE_TEXSELECT)    <= stage_colorFull(STAGE_FILTER);
+            stage_STWZ(STAGE_TEXSELECT)         <= stage_STWZ(STAGE_FILTER);
+            stage_texCoord_S(STAGE_TEXSELECT)   <= stage_texCoord_S(STAGE_FILTER);
+            stage_texCoord_T(STAGE_TEXSELECT)   <= stage_texCoord_T(STAGE_FILTER);
+            stage_texIndex_S0(STAGE_TEXSELECT)  <= stage_texIndex_S0(STAGE_FILTER);
+            stage_texIndex_SN(STAGE_TEXSELECT)  <= stage_texIndex_SN(STAGE_FILTER);
+            stage_texIndex_T0(STAGE_TEXSELECT)  <= stage_texIndex_T0(STAGE_FILTER);
+            stage_texIndex_TN(STAGE_TEXSELECT)  <= stage_texIndex_TN(STAGE_FILTER);            
+            stage2_texIndex_S0(STAGE_TEXSELECT) <= stage2_texIndex_S0(STAGE_FILTER);
+            stage2_texIndex_SN(STAGE_TEXSELECT) <= stage2_texIndex_SN(STAGE_FILTER);
+            stage2_texIndex_T0(STAGE_TEXSELECT) <= stage2_texIndex_T0(STAGE_FILTER);
+            stage2_texIndex_TN(STAGE_TEXSELECT) <= stage2_texIndex_TN(STAGE_FILTER);
+            stage_texAddr(STAGE_TEXSELECT)      <= stage_texAddr(STAGE_FILTER);
+            stage2_texAddr(STAGE_TEXSELECT)     <= stage2_texAddr(STAGE_FILTER);
+            stage_tile0(STAGE_TEXSELECT)        <= stage_tile0(STAGE_FILTER);   
+            stage_tile1(STAGE_TEXSELECT)        <= stage_tile1(STAGE_FILTER);   
             stage_texFt_addr(STAGE_TEXSELECT)   <= export_TexFt_addr;
             stage_texFt_data(STAGE_TEXSELECT)   <= export_TexFt_data;
             stage_texFt_db1(STAGE_TEXSELECT)    <= export_TexFt_db1; 
@@ -764,7 +957,7 @@ begin
             stage2_texFt_db3(STAGE_TEXSELECT)   <= export2_TexFt_db3; 
             stage2_texFt_mode(STAGE_TEXSELECT)  <= export2_TexFt_mode; 
             for i in 0 to 5 loop   
-               stage_persp(STAGE_TEXSELECT,i)  <= stage_persp(STAGE_PALETTE,i);
+               stage_persp(STAGE_TEXSELECT,i)  <= stage_persp(STAGE_FILTER,i);
             end loop;
             
             if (stage_valid(STAGE_PALETTE) = '1' and settings_otherModes.cycleType(1) = '1') then
@@ -872,53 +1065,163 @@ begin
             -- synthesis translate_on         
 
             -- ##################################################
+            -- ######### STAGE_COMBCUT ##########################
+            -- ##################################################
+            
+            stage_valid(STAGE_COMBCUT)    <= stage_valid(STAGE_COMBINER);   
+            stage_addr(STAGE_COMBCUT)     <= stage_addr(STAGE_COMBINER);       
+            stage_addrZ(STAGE_COMBCUT)    <= stage_addrZ(STAGE_COMBINER);       
+            stage_x(STAGE_COMBCUT)        <= stage_x(STAGE_COMBINER);          
+            stage_y(STAGE_COMBCUT)        <= stage_y(STAGE_COMBINER);          
+            stage_cvgValue(STAGE_COMBCUT) <= stage_cvgValue(STAGE_COMBINER);   
+            stage_offX(STAGE_COMBCUT)     <= stage_offX(STAGE_COMBINER);   
+            stage_offY(STAGE_COMBCUT)     <= stage_offY(STAGE_COMBINER);   
+            stage_Color(STAGE_COMBCUT)    <= stage_Color(STAGE_COMBINER);
+            stage_cvgCount(STAGE_COMBCUT) <= stage_cvgCount(STAGE_COMBINER);
+            stage_cvgFB(STAGE_COMBCUT)    <= stage_cvgFB(STAGE_COMBINER); 
+            stage_FBcolor(STAGE_COMBCUT)  <= stage_FBcolor(STAGE_COMBINER);
+            stage_FBData9(STAGE_COMBCUT)  <= stage_FBData9(STAGE_COMBINER);
+            stage_FBData9Z(STAGE_COMBCUT) <= stage_FBData9Z(STAGE_COMBINER);      
+            stage_ditherC(STAGE_COMBCUT)  <= stage_ditherC(STAGE_COMBINER);      
+            stage_ditherA(STAGE_COMBCUT)  <= stage_ditherA(STAGE_COMBINER);      
+            
+            -- synthesis translate_off
+            stage_cvg16(STAGE_COMBCUT)        <= stage_cvg16(STAGE_COMBINER);
+            stage_colorFull(STAGE_COMBCUT)    <= stage_colorFull(STAGE_COMBINER);
+            stage_STWZ(STAGE_COMBCUT)         <= stage_STWZ(STAGE_COMBINER);
+            stage_texCoord_S(STAGE_COMBCUT)   <= stage_texCoord_S(STAGE_COMBINER);
+            stage_texCoord_T(STAGE_COMBCUT)   <= stage_texCoord_T(STAGE_COMBINER);
+            stage_texIndex_S0(STAGE_COMBCUT)  <= stage_texIndex_S0(STAGE_COMBINER);
+            stage_texIndex_SN(STAGE_COMBCUT)  <= stage_texIndex_SN(STAGE_COMBINER);
+            stage_texIndex_T0(STAGE_COMBCUT)  <= stage_texIndex_T0(STAGE_COMBINER);
+            stage_texIndex_TN(STAGE_COMBCUT)  <= stage_texIndex_TN(STAGE_COMBINER);            
+            stage2_texIndex_S0(STAGE_COMBCUT) <= stage2_texIndex_S0(STAGE_COMBINER);
+            stage2_texIndex_SN(STAGE_COMBCUT) <= stage2_texIndex_SN(STAGE_COMBINER);
+            stage2_texIndex_T0(STAGE_COMBCUT) <= stage2_texIndex_T0(STAGE_COMBINER);
+            stage2_texIndex_TN(STAGE_COMBCUT) <= stage2_texIndex_TN(STAGE_COMBINER);
+            stage_texAddr(STAGE_COMBCUT)      <= stage_texAddr(STAGE_COMBINER);
+            stage2_texAddr(STAGE_COMBCUT)     <= stage2_texAddr(STAGE_COMBINER);
+            stage_texFt_addr(STAGE_COMBCUT)   <= stage_texFt_addr(STAGE_COMBINER);
+            stage_texFt_data(STAGE_COMBCUT)   <= stage_texFt_data(STAGE_COMBINER); 
+            stage_texFt_db1(STAGE_COMBCUT)    <= stage_texFt_db1(STAGE_COMBINER);  
+            stage_texFt_db3(STAGE_COMBCUT)    <= stage_texFt_db3(STAGE_COMBINER);  
+            stage_texFt_mode(STAGE_COMBCUT)   <= stage_texFt_mode(STAGE_COMBINER); 
+            stage2_texFt_addr(STAGE_COMBCUT)  <= stage2_texFt_addr(STAGE_COMBINER);
+            stage2_texFt_data(STAGE_COMBCUT)  <= stage2_texFt_data(STAGE_COMBINER);
+            stage2_texFt_db1(STAGE_COMBCUT)   <= stage2_texFt_db1(STAGE_COMBINER); 
+            stage2_texFt_db3(STAGE_COMBCUT)   <= stage2_texFt_db3(STAGE_COMBINER); 
+            stage2_texFt_mode(STAGE_COMBCUT)  <= stage2_texFt_mode(STAGE_COMBINER);
+            stage_lod_Frac(STAGE_COMBCUT)     <= stage_lod_Frac(STAGE_COMBINER);
+            stage_tile0(STAGE_COMBCUT)        <= stage_tile0(STAGE_COMBINER);   
+            stage_tile1(STAGE_COMBCUT)        <= stage_tile1(STAGE_COMBINER);   
+            for i in 0 to 5 loop   
+               stage_persp(STAGE_COMBCUT,i)  <= stage_persp(STAGE_COMBINER,i);
+            end loop;
+            -- synthesis translate_on         
+
+            -- ##################################################
+            -- ######### STAGE_COVERAGE #########################
+            -- ##################################################
+            
+            stage_valid(STAGE_COVERAGE)    <= stage_valid(STAGE_COMBCUT);   
+            stage_addr(STAGE_COVERAGE)     <= stage_addr(STAGE_COMBCUT);       
+            stage_addrZ(STAGE_COVERAGE)    <= stage_addrZ(STAGE_COMBCUT);       
+            stage_x(STAGE_COVERAGE)        <= stage_x(STAGE_COMBCUT);          
+            stage_y(STAGE_COVERAGE)        <= stage_y(STAGE_COMBCUT);          
+            stage_cvgValue(STAGE_COVERAGE) <= stage_cvgValue(STAGE_COMBCUT);   
+            stage_offX(STAGE_COVERAGE)     <= stage_offX(STAGE_COMBCUT);   
+            stage_offY(STAGE_COVERAGE)     <= stage_offY(STAGE_COMBCUT);   
+            stage_Color(STAGE_COVERAGE)    <= stage_Color(STAGE_COMBCUT);
+            stage_cvgCount(STAGE_COVERAGE) <= stage_cvgCount(STAGE_COMBCUT);
+            stage_cvgFB(STAGE_COVERAGE)    <= stage_cvgFB(STAGE_COMBCUT); 
+            stage_FBcolor(STAGE_COVERAGE)  <= stage_FBcolor(STAGE_COMBCUT);
+            stage_FBData9(STAGE_COVERAGE)  <= stage_FBData9(STAGE_COMBCUT);
+            stage_FBData9Z(STAGE_COVERAGE) <= stage_FBData9Z(STAGE_COMBCUT);      
+            stage_ditherC(STAGE_COVERAGE)  <= stage_ditherC(STAGE_COMBCUT);      
+            stage_ditherA(STAGE_COVERAGE)  <= stage_ditherA(STAGE_COMBCUT);      
+            
+            -- synthesis translate_off
+            stage_cvg16(STAGE_COVERAGE)        <= stage_cvg16(STAGE_COMBCUT);
+            stage_colorFull(STAGE_COVERAGE)    <= stage_colorFull(STAGE_COMBCUT);
+            stage_STWZ(STAGE_COVERAGE)         <= stage_STWZ(STAGE_COMBCUT);
+            stage_texCoord_S(STAGE_COVERAGE)   <= stage_texCoord_S(STAGE_COMBCUT);
+            stage_texCoord_T(STAGE_COVERAGE)   <= stage_texCoord_T(STAGE_COMBCUT);
+            stage_texIndex_S0(STAGE_COVERAGE)  <= stage_texIndex_S0(STAGE_COMBCUT);
+            stage_texIndex_SN(STAGE_COVERAGE)  <= stage_texIndex_SN(STAGE_COMBCUT);
+            stage_texIndex_T0(STAGE_COVERAGE)  <= stage_texIndex_T0(STAGE_COMBCUT);
+            stage_texIndex_TN(STAGE_COVERAGE)  <= stage_texIndex_TN(STAGE_COMBCUT);            
+            stage2_texIndex_S0(STAGE_COVERAGE) <= stage2_texIndex_S0(STAGE_COMBCUT);
+            stage2_texIndex_SN(STAGE_COVERAGE) <= stage2_texIndex_SN(STAGE_COMBCUT);
+            stage2_texIndex_T0(STAGE_COVERAGE) <= stage2_texIndex_T0(STAGE_COMBCUT);
+            stage2_texIndex_TN(STAGE_COVERAGE) <= stage2_texIndex_TN(STAGE_COMBCUT);
+            stage_texAddr(STAGE_COVERAGE)      <= stage_texAddr(STAGE_COMBCUT);
+            stage2_texAddr(STAGE_COVERAGE)     <= stage2_texAddr(STAGE_COMBCUT);
+            stage_texFt_addr(STAGE_COVERAGE)   <= stage_texFt_addr(STAGE_COMBCUT);
+            stage_texFt_data(STAGE_COVERAGE)   <= stage_texFt_data(STAGE_COMBCUT); 
+            stage_texFt_db1(STAGE_COVERAGE)    <= stage_texFt_db1(STAGE_COMBCUT);  
+            stage_texFt_db3(STAGE_COVERAGE)    <= stage_texFt_db3(STAGE_COMBCUT);  
+            stage_texFt_mode(STAGE_COVERAGE)   <= stage_texFt_mode(STAGE_COMBCUT); 
+            stage2_texFt_addr(STAGE_COVERAGE)  <= stage2_texFt_addr(STAGE_COMBCUT);
+            stage2_texFt_data(STAGE_COVERAGE)  <= stage2_texFt_data(STAGE_COMBCUT);
+            stage2_texFt_db1(STAGE_COVERAGE)   <= stage2_texFt_db1(STAGE_COMBCUT); 
+            stage2_texFt_db3(STAGE_COVERAGE)   <= stage2_texFt_db3(STAGE_COMBCUT); 
+            stage2_texFt_mode(STAGE_COVERAGE)  <= stage2_texFt_mode(STAGE_COMBCUT);
+            stage_lod_Frac(STAGE_COVERAGE)     <= stage_lod_Frac(STAGE_COMBCUT);
+            stage_tile0(STAGE_COVERAGE)        <= stage_tile0(STAGE_COMBCUT);   
+            stage_tile1(STAGE_COVERAGE)        <= stage_tile1(STAGE_COMBCUT);   
+            for i in 0 to 5 loop   
+               stage_persp(STAGE_COVERAGE,i)  <= stage_persp(STAGE_COMBCUT,i);
+            end loop;
+            -- synthesis translate_on         
+
+            -- ##################################################
             -- ######### STAGE_BLENDER ##########################
             -- ##################################################
             
-            stage_valid(STAGE_BLENDER)    <= stage_valid(STAGE_COMBINER);   
-            stage_addr(STAGE_BLENDER)     <= stage_addr(STAGE_COMBINER);       
-            stage_addrZ(STAGE_BLENDER)    <= stage_addrZ(STAGE_COMBINER);       
-            stage_x(STAGE_BLENDER)        <= stage_x(STAGE_COMBINER);          
-            stage_y(STAGE_BLENDER)        <= stage_y(STAGE_COMBINER);          
-            stage_cvgValue(STAGE_BLENDER) <= stage_cvgValue(STAGE_COMBINER);   
-            stage_offX(STAGE_BLENDER)     <= stage_offX(STAGE_COMBINER);   
-            stage_offY(STAGE_BLENDER)     <= stage_offY(STAGE_COMBINER);   
-            stage_cvgCount(STAGE_BLENDER) <= stage_cvgCount(STAGE_COMBINER);
-            stage_FBcolor(STAGE_BLENDER)  <= stage_FBcolor(STAGE_COMBINER);
-            stage_cvgFB(STAGE_BLENDER)    <= stage_cvgFB(STAGE_COMBINER);  
-            stage_FBData9(STAGE_BLENDER)  <= stage_FBData9(STAGE_COMBINER);
-            stage_FBData9Z(STAGE_BLENDER) <= stage_FBData9Z(STAGE_COMBINER);
-            stage_ditherC(STAGE_BLENDER)  <= stage_ditherC(STAGE_COMBINER);
-            stage_ditherA(STAGE_BLENDER)  <= stage_ditherA(STAGE_COMBINER);
+            stage_valid(STAGE_BLENDER)    <= stage_valid(STAGE_COVERAGE);   
+            stage_addr(STAGE_BLENDER)     <= stage_addr(STAGE_COVERAGE);       
+            stage_addrZ(STAGE_BLENDER)    <= stage_addrZ(STAGE_COVERAGE);       
+            stage_x(STAGE_BLENDER)        <= stage_x(STAGE_COVERAGE);          
+            stage_y(STAGE_BLENDER)        <= stage_y(STAGE_COVERAGE);          
+            stage_cvgValue(STAGE_BLENDER) <= stage_cvgValue(STAGE_COVERAGE);   
+            stage_offX(STAGE_BLENDER)     <= stage_offX(STAGE_COVERAGE);   
+            stage_offY(STAGE_BLENDER)     <= stage_offY(STAGE_COVERAGE);   
+            stage_cvgCount(STAGE_BLENDER) <= stage_cvgCount(STAGE_COVERAGE);
+            stage_FBcolor(STAGE_BLENDER)  <= stage_FBcolor(STAGE_COVERAGE);
+            stage_cvgFB(STAGE_BLENDER)    <= stage_cvgFB(STAGE_COVERAGE);  
+            stage_FBData9(STAGE_BLENDER)  <= stage_FBData9(STAGE_COVERAGE);
+            stage_FBData9Z(STAGE_BLENDER) <= stage_FBData9Z(STAGE_COVERAGE);
+            stage_ditherC(STAGE_BLENDER)  <= stage_ditherC(STAGE_COVERAGE);
+            stage_ditherA(STAGE_BLENDER)  <= stage_ditherA(STAGE_COVERAGE);
             stage_blendEna(STAGE_BLENDER) <= blend_enable;        
             
             -- synthesis translate_off
-            stage_cvg16(STAGE_BLENDER)        <= stage_cvg16(STAGE_COMBINER);
-            stage_colorFull(STAGE_BLENDER)    <= stage_colorFull(STAGE_COMBINER);
-            stage_Color(STAGE_BLENDER)        <= stage_Color(STAGE_COMBINER);
-            stage_STWZ(STAGE_BLENDER)         <= stage_STWZ(STAGE_COMBINER);
-            stage_texCoord_S(STAGE_BLENDER)   <= stage_texCoord_S(STAGE_COMBINER);
-            stage_texCoord_T(STAGE_BLENDER)   <= stage_texCoord_T(STAGE_COMBINER);
-            stage_texIndex_S0(STAGE_BLENDER)  <= stage_texIndex_S0(STAGE_COMBINER);
-            stage_texIndex_SN(STAGE_BLENDER)  <= stage_texIndex_SN(STAGE_COMBINER);
-            stage_texIndex_T0(STAGE_BLENDER)  <= stage_texIndex_T0(STAGE_COMBINER);
-            stage_texIndex_TN(STAGE_BLENDER)  <= stage_texIndex_TN(STAGE_COMBINER);            
-            stage2_texIndex_S0(STAGE_BLENDER) <= stage2_texIndex_S0(STAGE_COMBINER);
-            stage2_texIndex_SN(STAGE_BLENDER) <= stage2_texIndex_SN(STAGE_COMBINER);
-            stage2_texIndex_T0(STAGE_BLENDER) <= stage2_texIndex_T0(STAGE_COMBINER);
-            stage2_texIndex_TN(STAGE_BLENDER) <= stage2_texIndex_TN(STAGE_COMBINER);
-            stage_texAddr(STAGE_BLENDER)      <= stage_texAddr(STAGE_COMBINER);
-            stage2_texAddr(STAGE_BLENDER)     <= stage2_texAddr(STAGE_COMBINER);
-            stage_texFt_addr(STAGE_BLENDER)   <= stage_texFt_addr(STAGE_COMBINER);
-            stage_texFt_data(STAGE_BLENDER)   <= stage_texFt_data(STAGE_COMBINER);
-            stage_texFt_db1(STAGE_BLENDER)    <= stage_texFt_db1(STAGE_COMBINER);
-            stage_texFt_db3(STAGE_BLENDER)    <= stage_texFt_db3(STAGE_COMBINER);
-            stage_texFt_mode(STAGE_BLENDER)   <= stage_texFt_mode(STAGE_COMBINER);
-            stage2_texFt_addr(STAGE_BLENDER)  <= stage2_texFt_addr(STAGE_COMBINER);
-            stage2_texFt_data(STAGE_BLENDER)  <= stage2_texFt_data(STAGE_COMBINER);
-            stage2_texFt_db1(STAGE_BLENDER)   <= stage2_texFt_db1(STAGE_COMBINER);
-            stage2_texFt_db3(STAGE_BLENDER)   <= stage2_texFt_db3(STAGE_COMBINER);
-            stage2_texFt_mode(STAGE_BLENDER)  <= stage2_texFt_mode(STAGE_COMBINER);
+            stage_cvg16(STAGE_BLENDER)        <= stage_cvg16(STAGE_COVERAGE);
+            stage_colorFull(STAGE_BLENDER)    <= stage_colorFull(STAGE_COVERAGE);
+            stage_Color(STAGE_BLENDER)        <= stage_Color(STAGE_COVERAGE);
+            stage_STWZ(STAGE_BLENDER)         <= stage_STWZ(STAGE_COVERAGE);
+            stage_texCoord_S(STAGE_BLENDER)   <= stage_texCoord_S(STAGE_COVERAGE);
+            stage_texCoord_T(STAGE_BLENDER)   <= stage_texCoord_T(STAGE_COVERAGE);
+            stage_texIndex_S0(STAGE_BLENDER)  <= stage_texIndex_S0(STAGE_COVERAGE);
+            stage_texIndex_SN(STAGE_BLENDER)  <= stage_texIndex_SN(STAGE_COVERAGE);
+            stage_texIndex_T0(STAGE_BLENDER)  <= stage_texIndex_T0(STAGE_COVERAGE);
+            stage_texIndex_TN(STAGE_BLENDER)  <= stage_texIndex_TN(STAGE_COVERAGE);            
+            stage2_texIndex_S0(STAGE_BLENDER) <= stage2_texIndex_S0(STAGE_COVERAGE);
+            stage2_texIndex_SN(STAGE_BLENDER) <= stage2_texIndex_SN(STAGE_COVERAGE);
+            stage2_texIndex_T0(STAGE_BLENDER) <= stage2_texIndex_T0(STAGE_COVERAGE);
+            stage2_texIndex_TN(STAGE_BLENDER) <= stage2_texIndex_TN(STAGE_COVERAGE);
+            stage_texAddr(STAGE_BLENDER)      <= stage_texAddr(STAGE_COVERAGE);
+            stage2_texAddr(STAGE_BLENDER)     <= stage2_texAddr(STAGE_COVERAGE);
+            stage_texFt_addr(STAGE_BLENDER)   <= stage_texFt_addr(STAGE_COVERAGE);
+            stage_texFt_data(STAGE_BLENDER)   <= stage_texFt_data(STAGE_COVERAGE);
+            stage_texFt_db1(STAGE_BLENDER)    <= stage_texFt_db1(STAGE_COVERAGE);
+            stage_texFt_db3(STAGE_BLENDER)    <= stage_texFt_db3(STAGE_COVERAGE);
+            stage_texFt_mode(STAGE_BLENDER)   <= stage_texFt_mode(STAGE_COVERAGE);
+            stage2_texFt_addr(STAGE_BLENDER)  <= stage2_texFt_addr(STAGE_COVERAGE);
+            stage2_texFt_data(STAGE_BLENDER)  <= stage2_texFt_data(STAGE_COVERAGE);
+            stage2_texFt_db1(STAGE_BLENDER)   <= stage2_texFt_db1(STAGE_COVERAGE);
+            stage2_texFt_db3(STAGE_BLENDER)   <= stage2_texFt_db3(STAGE_COVERAGE);
+            stage2_texFt_mode(STAGE_BLENDER)  <= stage2_texFt_mode(STAGE_COVERAGE);
             stage_combineC(STAGE_BLENDER)(0)  <= combine_color(0);
             stage_combineC(STAGE_BLENDER)(1)  <= combine_color(1);
             stage_combineC(STAGE_BLENDER)(2)  <= combine_color(2);
@@ -928,18 +1231,89 @@ begin
             stage_zOld(STAGE_BLENDER)         <= export_zOld;
             stage_dzOld(STAGE_BLENDER)        <= export_dzOld;
             stage_dzNew(STAGE_BLENDER)        <= export_dzNew;
-            stage_lod_Frac(STAGE_BLENDER)     <= stage_lod_Frac(STAGE_COMBINER);
-            stage_tile0(STAGE_BLENDER)        <= stage_tile0(STAGE_COMBINER);   
-            stage_tile1(STAGE_BLENDER)        <= stage_tile1(STAGE_COMBINER);   
+            stage_lod_Frac(STAGE_BLENDER)     <= stage_lod_Frac(STAGE_COVERAGE);
+            stage_tile0(STAGE_BLENDER)        <= stage_tile0(STAGE_COVERAGE);   
+            stage_tile1(STAGE_BLENDER)        <= stage_tile1(STAGE_COVERAGE);   
             for i in 0 to 5 loop   
-               stage_persp(STAGE_BLENDER,i)  <= stage_persp(STAGE_COMBINER,i);
+               stage_persp(STAGE_BLENDER,i)  <= stage_persp(STAGE_COVERAGE,i);
+            end loop;
+            -- synthesis translate_on                  
+            
+            -- ##################################################
+            -- ######### STAGE_BLENDCUT #########################
+            -- ##################################################
+            
+            stage_valid(STAGE_BLENDCUT)    <= stage_valid(STAGE_BLENDER);   
+            stage_addr(STAGE_BLENDCUT)     <= stage_addr(STAGE_BLENDER);       
+            stage_addrZ(STAGE_BLENDCUT)    <= stage_addrZ(STAGE_BLENDER);       
+            stage_x(STAGE_BLENDCUT)        <= stage_x(STAGE_BLENDER);          
+            stage_y(STAGE_BLENDCUT)        <= stage_y(STAGE_BLENDER);          
+            stage_cvgValue(STAGE_BLENDCUT) <= stage_cvgValue(STAGE_BLENDER);   
+            stage_offX(STAGE_BLENDCUT)     <= stage_offX(STAGE_BLENDER);   
+            stage_offY(STAGE_BLENDCUT)     <= stage_offY(STAGE_BLENDER);   
+            stage_cvgCount(STAGE_BLENDCUT) <= stage_cvgCount(STAGE_BLENDER);
+            stage_FBcolor(STAGE_BLENDCUT)  <= stage_FBcolor(STAGE_BLENDER);
+            stage_cvgFB(STAGE_BLENDCUT)    <= stage_cvgFB(STAGE_BLENDER);  
+            stage_FBData9(STAGE_BLENDCUT)  <= stage_FBData9(STAGE_BLENDER);
+            stage_FBData9Z(STAGE_BLENDCUT) <= stage_FBData9Z(STAGE_BLENDER);
+            stage_ditherC(STAGE_BLENDCUT)  <= stage_ditherC(STAGE_BLENDER);
+            stage_ditherA(STAGE_BLENDCUT)  <= stage_ditherA(STAGE_BLENDER);
+            stage_blendEna(STAGE_BLENDCUT) <= stage_blendEna(STAGE_BLENDER);        
+            
+            -- synthesis translate_off
+            stage_cvg16(STAGE_BLENDCUT)        <= stage_cvg16(STAGE_BLENDER);
+            stage_colorFull(STAGE_BLENDCUT)    <= stage_colorFull(STAGE_BLENDER);
+            stage_Color(STAGE_BLENDCUT)        <= stage_Color(STAGE_BLENDER);
+            stage_STWZ(STAGE_BLENDCUT)         <= stage_STWZ(STAGE_BLENDER);
+            stage_texCoord_S(STAGE_BLENDCUT)   <= stage_texCoord_S(STAGE_BLENDER);
+            stage_texCoord_T(STAGE_BLENDCUT)   <= stage_texCoord_T(STAGE_BLENDER);
+            stage_texIndex_S0(STAGE_BLENDCUT)  <= stage_texIndex_S0(STAGE_BLENDER);
+            stage_texIndex_SN(STAGE_BLENDCUT)  <= stage_texIndex_SN(STAGE_BLENDER);
+            stage_texIndex_T0(STAGE_BLENDCUT)  <= stage_texIndex_T0(STAGE_BLENDER);
+            stage_texIndex_TN(STAGE_BLENDCUT)  <= stage_texIndex_TN(STAGE_BLENDER);            
+            stage2_texIndex_S0(STAGE_BLENDCUT) <= stage2_texIndex_S0(STAGE_BLENDER);
+            stage2_texIndex_SN(STAGE_BLENDCUT) <= stage2_texIndex_SN(STAGE_BLENDER);
+            stage2_texIndex_T0(STAGE_BLENDCUT) <= stage2_texIndex_T0(STAGE_BLENDER);
+            stage2_texIndex_TN(STAGE_BLENDCUT) <= stage2_texIndex_TN(STAGE_BLENDER);
+            stage_texAddr(STAGE_BLENDCUT)      <= stage_texAddr(STAGE_BLENDER);
+            stage2_texAddr(STAGE_BLENDCUT)     <= stage2_texAddr(STAGE_BLENDER);
+            stage_texFt_addr(STAGE_BLENDCUT)   <= stage_texFt_addr(STAGE_BLENDER);
+            stage_texFt_data(STAGE_BLENDCUT)   <= stage_texFt_data(STAGE_BLENDER);
+            stage_texFt_db1(STAGE_BLENDCUT)    <= stage_texFt_db1(STAGE_BLENDER);
+            stage_texFt_db3(STAGE_BLENDCUT)    <= stage_texFt_db3(STAGE_BLENDER);
+            stage_texFt_mode(STAGE_BLENDCUT)   <= stage_texFt_mode(STAGE_BLENDER);
+            stage2_texFt_addr(STAGE_BLENDCUT)  <= stage2_texFt_addr(STAGE_BLENDER);
+            stage2_texFt_data(STAGE_BLENDCUT)  <= stage2_texFt_data(STAGE_BLENDER);
+            stage2_texFt_db1(STAGE_BLENDCUT)   <= stage2_texFt_db1(STAGE_BLENDER);
+            stage2_texFt_db3(STAGE_BLENDCUT)   <= stage2_texFt_db3(STAGE_BLENDER);
+            stage2_texFt_mode(STAGE_BLENDCUT)  <= stage2_texFt_mode(STAGE_BLENDER);
+            stage_combineC(STAGE_BLENDCUT)(0)  <= stage_combineC(STAGE_BLENDER)(0);
+            stage_combineC(STAGE_BLENDCUT)(1)  <= stage_combineC(STAGE_BLENDER)(1);
+            stage_combineC(STAGE_BLENDCUT)(2)  <= stage_combineC(STAGE_BLENDER)(2);
+            stage_combineC(STAGE_BLENDCUT)(3)  <= stage_combineC(STAGE_BLENDER)(3);
+            stage_combine_R(STAGE_BLENDCUT)    <= stage_combine_R(STAGE_BLENDER);
+            stage_zNewRaw(STAGE_BLENDCUT)      <= stage_zNewRaw(STAGE_BLENDER);
+            stage_zOld(STAGE_BLENDCUT)         <= stage_zOld(STAGE_BLENDER);
+            stage_dzOld(STAGE_BLENDCUT)        <= stage_dzOld(STAGE_BLENDER);
+            stage_dzNew(STAGE_BLENDCUT)        <= stage_dzNew(STAGE_BLENDER);
+            stage_lod_Frac(STAGE_BLENDCUT)     <= stage_lod_Frac(STAGE_BLENDER);
+            stage_tile0(STAGE_BLENDCUT)        <= stage_tile0(STAGE_BLENDER);   
+            stage_tile1(STAGE_BLENDCUT)        <= stage_tile1(STAGE_BLENDER);   
+            for i in 0 to 5 loop   
+               stage_persp(STAGE_BLENDCUT,i)  <= stage_persp(STAGE_BLENDER,i);
             end loop;
             -- synthesis translate_on                  
             
             -- ##################################################
             -- ######### STAGE_OUTPUT ###########################
             -- ##################################################
-            stage_ditherC(STAGE_OUTPUT)  <= stage_ditherC(STAGE_BLENDER);
+            zUsePixel <= zUsePixel_blend;
+            zResult   <= zResult_blend;
+            zResultH  <= zResultH_blend;
+            zCVGCount <= zCVGCount_blend;
+            
+            stage_ditherC(STAGE_OUTPUT)  <= stage_ditherC(STAGE_BLENDCUT);
+
             
             writePixel        <= stage_valid(STAGE_OUTPUT - 1) and zUsePixel and (not settings_otherModes.cycleType(1));
             writePixelAddr    <= stage_addr(STAGE_OUTPUT - 1);
@@ -1223,10 +1597,12 @@ begin
       end if;
    end process;
    
-   -- RGBA correction - instant before going into pipeline
+   -- RGBA correction - STAGE_INPUT, clamping before going into shiftreg
    iRDP_RGBACorrection : entity work.RDP_RGBACorrection
    port map
    (
+      clk1x                   => clk1x,
+      trigger                 => pipeIn_trigger,
       settings_poly           => settings_poly,
       offX                    => pipeIn_offX,
       offY                    => pipeIn_offY,
@@ -1234,7 +1610,7 @@ begin
       corrected_color         => corrected_color
    );
    
-   -- FBread - STAGE_INPUT + STAGE_PERSPCOR + STAGE_LOD
+   -- FBread - STAGE_INPUT + STAGE_WSLOPE + STAGE_PERSPCOR
    iRDP_FBread : entity work.RDP_FBread
    port map
    (
@@ -1266,7 +1642,7 @@ begin
       old_Z_mem               => old_Z_mem
    );
    
-   -- Perspective correction - STAGE_INPUT + STAGE_PERSPCOR
+   -- Perspective correction - STAGE_INPUT + STAGE_WSLOPE + STAGE_PERSPCOR
    iRDP_PerspCorr : entity work.RDP_PerspCorr
    port map
    (
@@ -1327,7 +1703,7 @@ begin
       texture_T_unclamped  => texture_T_nextY
    );
    
-   -- LOD
+   -- LOD - STAGE_LODCALC + STAGE_LOD
    iRDP_LOD : entity work.RDP_LOD
    port map
    (
@@ -1387,20 +1763,20 @@ begin
       
       blend_enable            => blend_enable,
       zOverflow               => zOverflow,
-      zUsePixel               => zUsePixel,
-      zResult                 => zResult,
-      zResultH                => zResultH,
+      zUsePixel               => zUsePixel_blend,
+      zResult                 => zResult_blend,
+      zResultH                => zResultH_blend,
       
       -- STAGE_BLENDER
       cvgCount_combine        => combine_CVGCount,
-      cvgCount_out            => zCVGCount
+      cvgCount_out            => zCVGCount_blend
    );
    
-   -- STAGE_LOD
+   -- STAGE_LODCALC + STAGE_LOD
    iRDP_TexCoordClamp_S : entity work.RDP_TexCoordClamp port map (clk1x, pipeIn_trigger, texture_S_unclamped, texture_S_clamped);
    iRDP_TexCoordClamp_T : entity work.RDP_TexCoordClamp port map (clk1x, pipeIn_trigger, texture_T_unclamped, texture_T_clamped);
     
-   -- STAGE_TEXCOORD
+   -- STAGE_TILE + STAGE_TEXCOORD
    iRDP_TexTile_S: entity work.RDP_TexTile
    port map
    (
@@ -1450,9 +1826,7 @@ begin
       frac_out             => texture_T_frac
    );
     
-   -- STAGE_TEXFETCH + STAGE_TEXREAD + STAGE_PALETTE + STAGE_TEXSELECT
-   settings_tile_1 <= settings_tile1_1 when (step2 = '1') else settings_tile0_1;
-   
+   -- STAGE_TEXFETCH + STAGE_TEXREAD + STAGE_TEXSORT + STAGE_PALETTE + STAGE_FILTER + STAGE_TEXSELECT
    iRDP_TexFetch: entity work.RDP_TexFetch
    port map
    (
@@ -1515,8 +1889,8 @@ begin
       DISABLEDITHER        => DISABLEDITHER,
       settings_otherModes  => settings_otherModes,
       
-      X_in                 => stage_x(STAGE_PALETTE),
-      Y_in                 => stage_y(STAGE_PALETTE),
+      X_in                 => stage_x(STAGE_FILTER),
+      Y_in                 => stage_y(STAGE_FILTER),
       random3              => lfsr(5 downto 3),
       random2              => lfsr(1 downto 0),
                                          
@@ -1524,7 +1898,7 @@ begin
       ditherAlpha          => ditherAlpha
    );
 
-   -- STAGE_COMBINER
+   -- STAGE_COMBINER + STAGE_COMBCUT + STAGE_COVERAGE
    iRDP_CombineColor : entity work.RDP_CombineColor
    port map
    (
@@ -1577,9 +1951,9 @@ begin
       tex_alpha               => texture_alpha,
       tex2_alpha              => texture2_alpha,
       lod_frac                => stage_lod_Frac(STAGE_TEXSELECT),
-      cvgCount                => stage_cvgCount(STAGE_TEXSELECT),
-      cvgFB                   => stage_cvgFB(STAGE_TEXSELECT),
-      ditherAlpha             => ditherAlpha,
+      cvgCount                => stage_cvgCount(STAGE_COMBCUT),
+      cvgFB                   => stage_cvgFB(STAGE_COMBCUT),
+      ditherAlpha             => stage_ditherA(STAGE_COMBCUT),
                               
       cvg_overflow            => cvg_overflow,
       combine_alpha           => combine_alpha,
@@ -1588,7 +1962,7 @@ begin
       combine_CVGCount        => combine_CVGCount
    );
    
-   -- STAGE_BLENDER
+   -- STAGE_BLENDER + STAGE_BLENDCUT
    iRDP_BlendColor : entity work.RDP_BlendColor
    port map
    (
@@ -1603,15 +1977,15 @@ begin
       
       blend_ena               => blend_enable,
       zOverflow               => zOverflow,
-      pipeInColor             => stage_Color(STAGE_COMBINER),
+      pipeInColor             => stage_Color(STAGE_COVERAGE),
       combine_color           => combine_color,
       combine_alpha           => combine_alpha,
       combine_alpha2          => combine_alpha2,
-      FB_color                => stage_FBcolor(STAGE_COMBINER),     
+      FB_color                => stage_FBcolor(STAGE_COVERAGE),     
       blend_shift_a           => blend_shift_a,
       blend_shift_b           => blend_shift_b,
       random8                 => lfsr(7 downto 0),
-      ditherAlpha             => stage_ditherA(STAGE_COMBINER),
+      ditherAlpha             => stage_ditherA(STAGE_COVERAGE),
       
       blend_alphaIgnore       => blend_alphaIgnore,
       blend_divEna            => blend_divEna,

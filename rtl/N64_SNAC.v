@@ -1,5 +1,5 @@
 
-module N64_SNAC(
+module N64_SNAC #(parameter CLK1X_HZ = 62500000) (
 		input reset,
 		input clk_1x,
 		input input1,
@@ -15,12 +15,14 @@ module N64_SNAC(
 		input [5:0] sendCnt
 );
 
-localparam THIRTYTWOuSECONDS = 11'd2000;
-localparam THREEuSECONDS = 8'd191;
-localparam TWOuSECONDS = 8'd126;
-localparam ONEuSECONDS = 8'd64;
+// values for 62.5 MHz, scaled to the real clock
+localparam CLKSCALE = CLK1X_HZ / 250000; // 250 for 62.5 MHz
+localparam THIRTYTWOuSECONDS = 2000 * CLKSCALE / 250;
+localparam THREEuSECONDS = 191 * CLKSCALE / 250;
+localparam TWOuSECONDS = 126 * CLKSCALE / 250;
+localparam ONEuSECONDS = 64 * CLKSCALE / 250;
 
-reg [10:0]waitTimer = 11'd0;
+reg [11:0]waitTimer = 12'd0;
 reg [8:0]counter = 9'd0;
 reg [2:0]bitCnt = 3'd0;
 reg [5:0]byteCnt = 6'd0;
@@ -156,7 +158,7 @@ begin
 					end else begin //received stop bit, transmission done, go to idle
 						state <= 3'd0;
 						byteRec <= 1'b1;
-						waitTimer <= 11'd0;
+						waitTimer <= 12'd0;
 					end
 				end
 			end

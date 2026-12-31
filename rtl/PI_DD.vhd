@@ -6,6 +6,10 @@ library mem;
 use work.pFunctions.all;
 
 entity PI_DD is
+   generic
+   (
+      CYCLES1S             : integer := 62499999 -- clk1x cycles per second - 1
+   );
    port
    (
       clk1x                : in  std_logic;
@@ -70,13 +74,13 @@ architecture arch of PI_DD is
    -- the PI/DDR path, so use the measured residual delay needed to match the
    -- real drive's end-to-end sector cadence. The initial delay only needs the
    -- 187.5-to-62.5 MHz clock-domain conversion.
-   constant DD_BM_NEXT_DELAY_CLK1X : unsigned(14 downto 0) := to_unsigned(6849, 15);
-   constant DD_BM_START_DELAY_CLK1X: unsigned(14 downto 0) := to_unsigned(16667, 15);
+   constant DD_BM_NEXT_DELAY_CLK1X : unsigned(14 downto 0) := to_unsigned(scaleClk1x(6849, CYCLES1S), 15);
+   constant DD_BM_START_DELAY_CLK1X: unsigned(14 downto 0) := to_unsigned(scaleClk1x(16667, CYCLES1S), 15);
    constant DD_SECTOR_USER_END   : unsigned(7 downto 0) := to_unsigned(16#55#, 8);
    constant DD_SECTOR_C2_LAST    : unsigned(7 downto 0) := to_unsigned(16#58#, 8);
    constant DD_SECTOR_BLOCK_BASE : unsigned(7 downto 0) := to_unsigned(16#5A#, 8);
-   constant DD_SEEK_DELAY_CLK1X  : unsigned(26 downto 0) := to_unsigned(1000000, 27);
-   constant DD_SEEK_SPINUP_DELAY_CLK1X: unsigned(26 downto 0) := to_unsigned(125000000, 27);
+   constant DD_SEEK_DELAY_CLK1X  : unsigned(27 downto 0) := to_unsigned(scaleClk1x(1000000, CYCLES1S), 28);
+   constant DD_SEEK_SPINUP_DELAY_CLK1X: unsigned(27 downto 0) := to_unsigned(scaleClk1x(125000000, CYCLES1S), 28);
 
    type tState is
    (
@@ -152,7 +156,7 @@ architecture arch of PI_DD is
    signal sectors_in_block  : unsigned(7 downto 0) := x"59";
    signal head_track        : unsigned(12 downto 0) := (others => '0');
    signal seek_pending      : std_logic := '0';
-   signal seek_counter      : unsigned(26 downto 0) := (others => '0');
+   signal seek_counter      : unsigned(27 downto 0) := (others => '0');
    signal seek_target       : unsigned(12 downto 0) := (others => '0');
    signal load_addr         : unsigned(27 downto 0) := (others => '0');
    signal load_count        : integer range 0 to 31 := 0;

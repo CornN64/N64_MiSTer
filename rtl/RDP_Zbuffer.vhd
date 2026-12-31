@@ -70,6 +70,12 @@ architecture arch of RDP_Zbuffer is
    signal new_z_1           : unsigned(17 downto 0)  := (others => '0');   
    signal old_Z_mem_1       : unsigned(17 downto 0)  := (others => '0');
    
+   -- the comparison is done in STAGE_COVERAGE, so Z is not required earlier
+   constant ZDELAY          : integer := 7;
+   type tzdelay is array(1 to ZDELAY) of unsigned(17 downto 0);
+   signal new_z_delay       : tzdelay := (others => (others => '0'));
+   signal old_z_delay       : tzdelay := (others => (others => '0'));
+   
    -- STAGE_TEXFETCH     
    signal new_z_2           : unsigned(17 downto 0)  := (others => '0');
    signal old_Z_mem_2       : unsigned(17 downto 0)  := (others => '0');
@@ -134,7 +140,7 @@ architecture arch of RDP_Zbuffer is
    signal old_dz_mem_3      : unsigned(3 downto 0) := (others => '0');
    
    -- STAGE BLENDER
-   signal cvg_dzShift       : unsigned(3 downto 0);
+   signal cvg_dzShift       : unsigned(3 downto 0) := (others => '0'); -- always encodes dzNew_1
    signal cvg_oldZ_shifted  : unsigned(17 downto 0);
    signal cvg_newZ_shifted  : unsigned(17 downto 0);
    signal cvg_sub           : unsigned(17 downto 0);
@@ -204,8 +210,14 @@ begin
          
          if (trigger = '1') then
          
-            new_z_1 <= unsigned(new_z);
-            old_Z_mem_1 <= old_Z_mem;
+            new_z_delay(1) <= new_z;
+            old_z_delay(1) <= old_Z_mem;
+            for i in 2 to ZDELAY loop
+               new_z_delay(i) <= new_z_delay(i - 1);
+               old_z_delay(i) <= old_z_delay(i - 1);
+            end loop;
+            new_z_1     <= new_z_delay(ZDELAY);
+            old_Z_mem_1 <= old_z_delay(ZDELAY);
 
          end if;
          
@@ -312,6 +324,12 @@ begin
             old_dz_mem_3 <= old_dz_mem_2;
             dzNew_1      <= dzNew;
             
+            cvg_dzShift <= (others => '0');
+            if (dzNew(15 downto 8) > 0)                                                                         then cvg_dzShift(3) <= '1'; end if;
+            if ((dzNew(15 downto 12) & dzNew(7 downto 4)) > 0)                                                  then cvg_dzShift(2) <= '1'; end if;
+            if ((dzNew(15 downto 14) & dzNew(11 downto 10) & dzNew(7 downto 6) & dzNew(3 downto 2)) > 0)        then cvg_dzShift(1) <= '1'; end if;
+            if ((dzNew(15) or dzNew(13) or dzNew(11) or dzNew(9) or dzNew(7) or dzNew(5) or dzNew(3) or dzNew(1)) = '1') then cvg_dzShift(0) <= '1'; end if;
+            
             -- synthesis translate_off
             old_dz_2 <= old_dz_1;
             -- synthesis translate_on
@@ -322,7 +340,7 @@ begin
    end process;
    
    
-   -- STAGE_COMBINER
+   -- STAGE_COVERAGE
    zNewSigned  <=  "00" & signed(new_z_5);
    dzNewSigned <=  '0' & signed(dzNew_1) & "000";
    diffZ       <= zNewSigned - dzNewSigned;
@@ -398,11 +416,6 @@ begin
 
    -- STAGE_BLENDER
    zOverflow <= is_overflow;
-   
-   cvg_dzShift(3) <= '1' when (dzNew_1(15 downto 8) > 0) else '0';
-   cvg_dzShift(2) <= '1' when ((dzNew_1(15 downto 12) & dzNew_1(7 downto 4)) > 0) else '0';
-   cvg_dzShift(1) <= '1' when ((dzNew_1(15 downto 14) & dzNew_1(11 downto 10) & dzNew_1(7 downto 6) & dzNew_1(3 downto 2)) > 0) else '0';
-   cvg_dzShift(0) <= '1' when ((dzNew_1(15) or dzNew_1(13) or dzNew_1(11) or dzNew_1(9) or dzNew_1(7) or dzNew_1(5) or dzNew_1(3) or dzNew_1(1)) = '1') else '0';
    
    cvg_oldZ_shifted <= shift_right(old_z_3, to_integer(cvg_dzShift));
    cvg_newZ_shifted <= shift_right(new_z_6, to_integer(cvg_dzShift));

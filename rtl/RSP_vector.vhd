@@ -21,6 +21,11 @@ entity RSP_vector is
       CalcSign2             : in  std_logic;
       VectorValue1          : in  std_logic_vector(15 downto 0);
       VectorValue2          : in  std_logic_vector(15 downto 0);
+      MulAcc                : in  std_logic; -- accumulate the full accumulator
+      MulHigh               : in  std_logic; -- result shifted left by 16
+      MulLow                : in  std_logic; -- result shifted right by 16
+      MulValue1             : in  signed(16 downto 0);
+      MulValue2             : in  signed(17 downto 0);
       element               : in  unsigned(3 downto 0);
       destElement           : in  unsigned(2 downto 0);
       rdBit0                : in  std_logic;
@@ -79,8 +84,6 @@ architecture arch of RSP_vector is
    signal AlesserB        : std_logic;
    signal AequalNotB      : std_logic;
    
-   signal value_in1mul    : signed(16 downto 0);
-   signal value_in2mul    : signed(17 downto 0);
    signal mul_result      : signed(34 downto 0);
    signal mulAddValue     : signed(47 downto 0);
    signal mulShiftedRND   : std_logic;
@@ -149,17 +152,11 @@ begin
    xor_result <= unsigned(VectorValue1) xor unsigned(VectorValue2);
    
    -- mul
-   value_in1mul <= 17x"00001" when (CalcType = VCALC_VRNDP or CalcType = VCALC_VRNDN) else
-                   value_in1;
-   
-   value_in2mul <= value_in2 & '0' when (CalcType = VCALC_VMULF or CalcType = VCALC_VMULU or CalcType = VCALC_VMACF or CalcType = VCALC_VMACU) else
-                   value_in2(16) & value_in2;
-   
-   mul_result   <= value_in1mul * value_in2mul;
+   mul_result   <= MulValue1 * MulValue2;
    
    mulAddValue  <= to_signed(16#8000#, 48)      when (CalcType = VCALC_VMULF or CalcType = VCALC_VMULU) else
                    to_signed(16#1F0000#, 48)    when (CalcType = VCALC_VMULQ and mul_result < 0) else
-                   acc                          when (CalcType = VCALC_VMACF or CalcType = VCALC_VMACU or CalcType = VCALC_VMADL or CalcType = VCALC_VMADM or CalcType = VCALC_VMADN or CalcType = VCALC_VMADH or CalcType = VCALC_VRNDP or CalcType = VCALC_VRNDN) else
+                   acc                          when (MulAcc = '1') else
                    acc(47 downto 16) & x"0000"  when (CalcType = VCALC_VMACQ) else
                    (others => '0');
        
@@ -171,8 +168,8 @@ begin
                     '1' when (CalcType = VCALC_VRNDN and acc(47) = '0') else
                     '0';
    
-   mulShifted   <= mul_result(31 downto 0) & x"0000"      when (CalcType = VCALC_VMUDH or CalcType = VCALC_VMADH or CalcType = VCALC_VMULQ or mulShiftedRND = '1') else
-                   resize(shift_right(mul_result,16), 48) when (CalcType = VCALC_VMUDL or CalcType = VCALC_VMADL) else
+   mulShifted   <= mul_result(31 downto 0) & x"0000"      when (MulHigh = '1' or mulShiftedRND = '1') else
+                   resize(shift_right(mul_result,16), 48) when (MulLow = '1') else
                    to_signed(16#200000#, 48)              when (CalcType = VCALC_VMACQ and acc < 0 and acc(21) = '0')                else
                    to_signed(-16#200000#, 48)             when (CalcType = VCALC_VMACQ and acc(47 downto 16) > 32 and acc(21) = '0') else
                    (others => '0')                        when (CalcType = VCALC_VMACQ or mulIgnoreRND = '1') else

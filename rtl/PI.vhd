@@ -7,6 +7,10 @@ library mem;
 use work.pFunctions.all;
 
 entity PI is
+   generic
+   (
+      CYCLES1S             : integer := 62499999 -- clk1x cycles per second - 1
+   );
    port 
    (
       clk1x                : in  std_logic;
@@ -131,9 +135,12 @@ architecture arch of PI is
       DMA_READDD_DATA,
       DMA_READRDRAM,
       DMA_WAITRDRAM,
+      DMA_USERDRAM,
       DMA_WAITSDRAM
    );
    signal state                  : tState := IDLE;
+   
+   signal dma_rdramData          : std_logic_vector(15 downto 0) := (others => '0');   
    
    signal writtenData            : std_logic_vector(31 downto 0) := (others => '0');   
    signal writtenTime            : integer range 0 to 200 := 0; 
@@ -210,16 +217,16 @@ begin
    dd_service_enable   <= '1' when state = IDLE else '0';
    dd_dma_read_prepare <= '1' when state = DMA_READDD else '0';
    dd_dma_read_commit  <= '1' when state = DMA_READDD_DATA else '0';
-   dd_dma_write        <= '1' when state = DMA_WAITRDRAM and rdram_done = '1' and dd_dma_reg_selected = '1' else '0';
+   dd_dma_write        <= '1' when state = DMA_USERDRAM and dd_dma_reg_selected = '1' else '0';
    dd_dma_ipl_start    <= '1' when state = COPYDMABLOCK and copycnt < blocklength and dd_dma_ipl_selected = '1' else '0';
 
-   with PI_DRAM_ADDR(2 downto 1) select dd_dma_dataWrite <=
-      rdram_dataRead(15 downto  0) when "00",
-      rdram_dataRead(31 downto 16) when "01",
-      rdram_dataRead(47 downto 32) when "10",
-      rdram_dataRead(63 downto 48) when others;
+   dd_dma_dataWrite    <= dma_rdramData;
 
    iPI_DD: entity work.PI_DD
+   generic map
+   (
+      CYCLES1S         => CYCLES1S
+   )
    port map
    (
       clk1x            => clk1x,
@@ -882,58 +889,61 @@ begin
                when DMA_WAITRDRAM =>
                   if (rdram_done = '1') then
                   
-                     sdram_dataWrite <= rdram_dataRead(15 downto  0) & rdram_dataRead(15 downto  0);
+                     state <= DMA_USERDRAM;
                      case (PI_DRAM_ADDR(2 downto 1)) is
-                        when "00" => sdram_dataWrite <= rdram_dataRead(15 downto  0) & rdram_dataRead(15 downto  0); flash_DataInA <= rdram_dataRead(15 downto  0);
-                        when "01" => sdram_dataWrite <= rdram_dataRead(31 downto 16) & rdram_dataRead(31 downto 16); flash_DataInA <= rdram_dataRead(31 downto 16);
-                        when "10" => sdram_dataWrite <= rdram_dataRead(47 downto 32) & rdram_dataRead(47 downto 32); flash_DataInA <= rdram_dataRead(47 downto 32);
-                        when "11" => sdram_dataWrite <= rdram_dataRead(63 downto 48) & rdram_dataRead(63 downto 48); flash_DataInA <= rdram_dataRead(63 downto 48);
-                        when others => null;
+                        when "00"   => dma_rdramData <= rdram_dataRead(15 downto  0);
+                        when "01"   => dma_rdramData <= rdram_dataRead(31 downto 16);
+                        when "10"   => dma_rdramData <= rdram_dataRead(47 downto 32);
+                        when others => dma_rdramData <= rdram_dataRead(63 downto 48);
                      end case;
-                     
-                     if (PI_CART_ADDR(1) = '1') then
-                        sdram_writeMask  <= "1100";
-                     else
-                        sdram_writeMask  <= "0011";
-                     end if;
-                     
-                     if (SAVETYPE = "011") then
-                        sdram_address <= (11x"0" & PI_CART_ADDR(14 downto 2) & "00") + to_unsigned(16#400000#, 27);
-                     else
-                        sdram_address <= (9x"0" &  PI_CART_ADDR(16 downto 2) & "00") + to_unsigned(16#400000#, 27);
-                     end if;
-                     
-                     flash_addrA <= std_logic_vector(PI_CART_ADDR(6 downto 1));
-                     
-                     state   <= DMA_READRDRAM;
-                     copycnt <= copycnt + 2;
-                     PI_DRAM_ADDR <= PI_DRAM_ADDR + 2;
-                     PI_CART_ADDR <= PI_CART_ADDR + 2;
-                        
-                     if (dd_dma_reg_selected = '1') then -- DD registers
-                        null;
-                     elsif (PI_CART_ADDR(28 downto 0) < 16#08000000#) then
-                        null;
-                     elsif (PI_CART_ADDR(28 downto 0) < 16#10000000#) then -- SRAM+FLASH  
-                        if (SAVETYPE = "011" or SAVETYPE = "100") then
-                           change_sram   <= '1';
-                           state         <= DMA_WAITSDRAM;
-                           sdram_request <= '1';
-                           sdram_rnw     <= '0';
-                        elsif (SAVETYPE = "101") then
-                           flash_wrenA <= '1';
-                        end if;
-                     elsif (PI_CART_ADDR(28 downto 0) < (16#10000000# + to_integer(cartSize))) then -- game rom
-                        report "Cart DMA write not implemented" severity failure;
-                        error_PI      <= '1';
-                     else
-                        report "Openbus DMA write not implemented" severity failure;
-                        error_PI      <= '1';
-                     end if;
-                     
-                     
                   end if;
-                           
+                  
+               when DMA_USERDRAM =>
+                  sdram_dataWrite <= dma_rdramData & dma_rdramData;
+                  flash_DataInA   <= dma_rdramData;
+                  
+                  if (PI_CART_ADDR(1) = '1') then
+                     sdram_writeMask  <= "1100";
+                  else
+                     sdram_writeMask  <= "0011";
+                  end if;
+                  
+                  if (SAVETYPE = "011") then
+                     sdram_address <= (11x"0" & PI_CART_ADDR(14 downto 2) & "00") + to_unsigned(16#400000#, 27);
+                  else
+                     sdram_address <= (9x"0" &  PI_CART_ADDR(16 downto 2) & "00") + to_unsigned(16#400000#, 27);
+                  end if;
+                  
+                  flash_addrA <= std_logic_vector(PI_CART_ADDR(6 downto 1));
+                  
+                  state   <= DMA_READRDRAM;
+                  copycnt <= copycnt + 2;
+                  PI_DRAM_ADDR <= PI_DRAM_ADDR + 2;
+                  PI_CART_ADDR <= PI_CART_ADDR + 2;
+                     
+                  if (dd_dma_reg_selected = '1') then -- DD registers
+                     null;
+                  elsif (PI_CART_ADDR(28 downto 0) < 16#08000000#) then
+                     null;
+                  elsif (PI_CART_ADDR(28 downto 0) < 16#10000000#) then -- SRAM+FLASH  
+                     if (SAVETYPE = "011" or SAVETYPE = "100") then
+                        change_sram   <= '1';
+                        state         <= DMA_WAITSDRAM;
+                        sdram_request <= '1';
+                        sdram_rnw     <= '0';
+                     elsif (SAVETYPE = "101") then
+                        flash_wrenA <= '1';
+                     end if;
+                  elsif (PI_CART_ADDR(28 downto 0) < (16#10000000# + to_integer(cartSize))) then -- game rom
+                     report "Cart DMA write not implemented" severity failure;
+                     error_PI      <= '1';
+                  else
+                     report "Openbus DMA write not implemented" severity failure;
+                     error_PI      <= '1';
+                  end if;
+                  
+                  
+                        
                when DMA_WAITSDRAM =>
                   if (sdram_done = '1') then
                      state <= DMA_READRDRAM;

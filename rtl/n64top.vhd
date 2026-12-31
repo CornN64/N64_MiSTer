@@ -11,7 +11,11 @@ entity n64top is
    generic
    (
       use2Xclock              : std_logic;
-      is_simu                 : std_logic := '0'
+      is_simu                 : std_logic := '0';
+      CYCLES1S                : integer := 62499999; -- clk1x cycles per second - 1, used for the FPS counter, the real time clocks and controller/disk delays
+      COUNTHACK_ON            : std_logic := '0';    -- slow down CPU COP0 COUNT when clk93 is faster than 93.75 MHz
+      COUNTHACK_CLK1          : integer := 3;        -- COUNT rate is CLK1/CLK2 of clk93
+      COUNTHACK_CLK2          : integer := 4
    ); 
    port  
    (  
@@ -848,7 +852,8 @@ begin
    iVI : entity work.VI
    generic map
    (
-      use2Xclock       => use2Xclock
+      use2Xclock       => use2Xclock,
+      Cycles1s         => CYCLES1S
    )
    port map
    (
@@ -1026,6 +1031,10 @@ begin
    );
    
    iPI : entity work.PI
+   generic map
+   (
+      CYCLES1S             => CYCLES1S
+   )
    port map
    (
       clk1x                => clk1x,        
@@ -1211,6 +1220,10 @@ begin
    toPIF_data             <= toPIF_dataSNAC    when (snac = '1') else toPIF_dataUSB;
    
    iPIF : entity work.PIF
+   generic map
+   (
+      CYCLES1S             => CYCLES1S
+   )
    port map
    (
       clk1x                => clk1x,        
@@ -1286,6 +1299,10 @@ begin
    );
    
    iGamepad : entity work.Gamepad
+   generic map
+   (
+      CYCLES1S             => CYCLES1S
+   )
    port map
    (
       clk1x                => clk1x,                
@@ -1615,6 +1632,12 @@ begin
    );
 
    icpu : entity work.cpu
+   generic map
+   (
+      COUNTHACK_ON         => COUNTHACK_ON,
+      COUNTHACK_CLK1       => COUNTHACK_CLK1,
+      COUNTHACK_CLK2       => COUNTHACK_CLK2
+   )
    port map
    (
       clk1x                => clk1x,

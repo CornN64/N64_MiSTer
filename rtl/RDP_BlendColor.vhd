@@ -58,17 +58,32 @@ architecture arch of RDP_BlendColor is
    signal blend_mul2          : tcolor3_u14;
    signal blend_add           : tcolor3_u14;
    
-   signal blender_next        : tcolor3_u8 := (others => (others => '0'));
+   -- operands, first cycle of 2 cycle mode is loaded in step2, the other one at the trigger
+   signal op_1_R              : tcolor3_u8 := (others => (others => '0'));
+   signal op_2_R              : tcolor3_u8 := (others => (others => '0'));
+   signal op_1_A              : unsigned(4 downto 0) := (others => '0');
+   signal op_2_A              : unsigned(5 downto 0) := (others => '0');
+   signal op_div_1            : unsigned(2 downto 0) := (others => '0');
+   signal op_div_2            : unsigned(2 downto 0) := (others => '0');
+   signal op_blend            : std_logic := '0';
+   signal op_use1             : std_logic := '0';
+   
+   signal blender_result      : tcolor3_u14;
+   signal blender_new         : tcolor3_u8;
+   
+   signal divVal_new          : unsigned(3 downto 0);
+   signal divEna_new          : std_logic;
+   
+   signal blender_hold        : tcolor3_u14 := (others => (others => '0'));
+   signal divVal_hold         : unsigned(3 downto 0) := (others => '0');
+   signal divEna_hold         : std_logic := '0';
+   
+   signal blend_alphaIgnore_op : std_logic := '0';
    
    signal blend_alphaIgnore_next : std_logic := '0';
 
 begin 
 
-   mode_1_R <= settings_otherModes.blend_m1a1 when (mode2 = '1' and step2 = '0') else settings_otherModes.blend_m1a0;
-   mode_1_A <= settings_otherModes.blend_m1b1 when (mode2 = '1' and step2 = '0') else settings_otherModes.blend_m1b0;
-   mode_2_R <= settings_otherModes.blend_m2a1 when (mode2 = '1' and step2 = '0') else settings_otherModes.blend_m2a0;
-   mode_2_A <= settings_otherModes.blend_m2b1 when (mode2 = '1' and step2 = '0') else settings_otherModes.blend_m2b0;
-   
    process (all)
    begin
 
@@ -88,7 +103,7 @@ begin
          case (to_integer(mode_1_R)) is
             when 0 => 
                if (mode2 = '1' and step2 = '0') then
-                  color_1_R <= blender_next;
+                  color_1_R <= blender_new;
                else
                   color_1_R <= combine_color;
                end if;
@@ -111,7 +126,7 @@ begin
          case (to_integer(mode_2_R)) is
             when 0 => 
                if (mode2 = '1' and step2 = '0') then
-                  color_2_R <= blender_next;
+                  color_2_R <= blender_new;
                else
                   color_2_R <= combine_color;
                end if;
@@ -171,56 +186,88 @@ begin
    gcalc: for i in 0 to 2 generate
    begin
    
-      blend_mul1(i)   <= color_1_R(i) * color_1_A_reduced;
-      blend_mul2(i)   <= color_2_R(i) * (resize(color_2_A_reduced, 6) + 1);
+      blend_mul1(i)   <= op_1_R(i) * op_1_A;
+      blend_mul2(i)   <= op_2_R(i) * op_2_A;
       blend_add(i)    <= resize(blend_mul1(i), 14) + blend_mul2(i);
       
+      blender_result(i) <= "0" & op_2_R(i) & "00000" when (op_use1 = '0') else
+                           blend_add(i)              when (op_blend = '1') else
+                           "0" & op_1_R(i) & "00000";
+      
+      blender_new(i)  <= blender_result(i)(12 downto 5);
+      
    end generate;
+   
+   divVal_new <= ('0' & op_div_1) + ('0' & op_div_2) + 1;
+   divEna_new <= op_use1 and op_blend and (not settings_otherModes.forceBlend);
    
    zCheck <= zOverflow when (mode2 = '0' or (mode2 = '1' and step2 = '0')) else '1';
    
    process (clk1x)
-      variable blender_result : tcolor3_u14;
    begin
       if rising_edge(clk1x) then
+      
+         -- mode for the next clock, which is step2 when 2 cycle mode is triggered
+         if (trigger = '0' and mode2 = '1') then
+            mode_1_R <= settings_otherModes.blend_m1a1;
+            mode_1_A <= settings_otherModes.blend_m1b1;
+            mode_2_R <= settings_otherModes.blend_m2a1;
+            mode_2_A <= settings_otherModes.blend_m2b1;
+         else
+            mode_1_R <= settings_otherModes.blend_m1a0;
+            mode_1_A <= settings_otherModes.blend_m1b0;
+            mode_2_R <= settings_otherModes.blend_m2a0;
+            mode_2_A <= settings_otherModes.blend_m2b0;
+         end if;
+      
+         -- STAGE_BLENDER, blender_result is the result of the operands loaded before
+         if (trigger = '1' or step2 = '1') then
+            op_1_R   <= color_1_R;
+            op_2_R   <= color_2_R;
+            op_1_A   <= color_1_A_reduced;
+            op_2_A   <= resize(color_2_A_reduced, 6) + 1;
+            op_div_1 <= color_1_A_reduced(4 downto 2);
+            op_div_2 <= color_2_A_reduced(4 downto 2);
+            op_blend <= blend;
+            op_use1  <= (not settings_otherModes.colorOnCvg) or zCheck;
+         end if;
          
-         -- color
-         for i in 0 to 2 loop
+         -- in 2 cycle mode the result is ready the clock after the trigger and must be kept until the next trigger
+         if (step2 = '1') then
+            blender_hold <= blender_result;
+            divVal_hold  <= divVal_new;
+            divEna_hold  <= divEna_new;
+         end if;
          
-            if (settings_otherModes.colorOnCvg = '0' or zCheck = '1') then
-               if (blend = '1') then
-                  blender_result(i) := blend_add(i);
-               else
-                  blender_result(i) := "0" & color_1_R(i) & "00000";
-               end if;
+         -- STAGE_BLENDCUT
+         if (trigger = '1') then
+            if (mode2 = '1') then
+               blender_color <= blender_hold;
+               blend_divVal  <= divVal_hold;
+               blend_divEna  <= divEna_hold;
             else
-               blender_result(i) := "0" & color_2_R(i) & "00000";
+               blender_color <= blender_result;
+               blend_divVal  <= divVal_new;
+               blend_divEna  <= divEna_new;
             end if;
-   
-            if (step2 = '1') then 
-               blender_next(i) <= blender_result(i)(12 downto 5);
-            end if;
-            
-            if (trigger = '1') then
-               blender_color(i) <= blender_result(i);
-            end if;
-                
-         end loop;
+         end if;
             
          -- alpha ignore
          if (trigger = '1') then
+            blend_alphaIgnore <= blend_alphaIgnore_op;
+         
             if (mode2 = '1') then
-               blend_alphaIgnore <= blend_alphaIgnore_next;
+               blend_alphaIgnore_op <= blend_alphaIgnore_next;
             else
-               blend_alphaIgnore <= '0';
+               blend_alphaIgnore_op <= '0';
                if (settings_otherModes.alphaCompare = '1') then
                   if (settings_otherModes.ditherAlpha = '0') then
                      if (combine_alpha < settings_blendcolor.blend_A) then
-                        blend_alphaIgnore <= '1';
+                        blend_alphaIgnore_op <= '1';
                      end if;
                   else
                      if (combine_alpha < random8) then
-                        blend_alphaIgnore <= '1';
+                        blend_alphaIgnore_op <= '1';
                      end if;
                   end if;
                end if;
@@ -241,33 +288,8 @@ begin
                end if;
             end if;
          end if;
-          
-         -- blend div
-         if (trigger = '1') then
-         
-            blend_divVal <= ('0' & color_1_A_reduced(4 downto 2)) + ('0' & color_2_A_reduced(4 downto 2)) + 1;
-         
-            blend_divEna <= '0';
-            if (settings_otherModes.colorOnCvg = '0' or zCheck = '1') then
-               if (blend = '1') then
-                  if ((mode2 = '1' and step2 = '0') or mode2 = '0') then
-                     if (settings_otherModes.forceBlend = '0') then
-                        blend_divEna <= '1';
-                     end if;
-                  end if;
-               end if;
-            end if;
-            
-         end if;
-
          
       end if;
    end process;
-   
 
 end architecture;
-
-
-
-
-

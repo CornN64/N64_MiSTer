@@ -16,7 +16,8 @@ end entity;
 
 architecture arch of RDP_TexCoordClamp is
 
-   signal coord_clamp : signed(15 downto 0);
+   signal coord_clamp   : signed(15 downto 0);
+   signal coord_clamp_1 : signed(15 downto 0) := (others => '0');
 
 begin 
 
@@ -32,7 +33,8 @@ begin
    
          if (trigger = '1') then
 
-            coordout <= coord_clamp;
+            coord_clamp_1 <= coord_clamp;   -- STAGE_LODCALC
+            coordout      <= coord_clamp_1; -- STAGE_LOD
          
          end if;         
          

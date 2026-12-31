@@ -89,7 +89,7 @@ architecture arch of VI_linefetch is
    signal y_accu           : unsigned(19 downto 0) := (others => '0');
    signal y_diff           : unsigned(9 downto 0);
    
-   signal out_wait         : integer range 0 to 15 := 0;
+   signal out_wait         : integer range 0 to 16 := 0;
    
 begin 
    
@@ -181,7 +181,7 @@ begin
                            end if;
                         end if;
                      else
-                        out_wait <= 15;
+                        out_wait <= 16;
                         state    <= WAITOUT;
                      end if;
                   end if;
@@ -227,7 +227,7 @@ begin
                         if (lineProcCnt = '1') then
                            state <= WAITPROC;
                         else
-                           out_wait <= 15;
+                           out_wait <= 16;
                            state    <= WAITOUT;
                            if (addressExtraAdv = '1') then
                               ram_offset      <= ram_offset + to_integer(lineWidth);

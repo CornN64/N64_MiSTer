@@ -56,27 +56,56 @@ architecture arch of RDP_CombineAlpha is
    signal cvgmul             : unsigned(12 downto 0);
    signal cvgCount_select    : unsigned(3 downto 0);
 
-   signal combine_alpha_next : signed(9 downto 0) := (others => '0');
+   -- operands, first cycle of 2 cycle mode is loaded in step2, the other one at the trigger
+   signal op_sub             : signed(9 downto 0) := (others => '0');
+   signal op_mul             : signed(9 downto 0) := (others => '0');
+   signal op_add             : signed(9 downto 0) := (others => '0');
    
    --combine2
    signal cvgmul2            : unsigned(12 downto 0);
-   signal combiner_result2   : unsigned(8 downto 0) := (others => '0');
-   signal cvgCount2          : unsigned(3 downto 0) := (others => '0');
-   signal ditherAlpha2       : unsigned(2 downto 0) := (others => '0');
+   signal combiner_result2   : unsigned(8 downto 0);
+   
+   -- STAGE_COMBCUT results
+   signal combine_cut_hold   : signed(8 downto 0) := (others => '0');
+   signal combine_cut_2_next : signed(8 downto 0) := (others => '0');
+   signal combine_cut_1      : signed(8 downto 0) := (others => '0');
+   signal combine_cut_2      : signed(8 downto 0) := (others => '0');
+   
+   function clampAlpha(cut : signed(8 downto 0)) return unsigned is
+   begin
+      if (cut(8 downto 7) = "11") then
+         return 9x"000";
+      elsif (cut(8) = '1' or cut(7 downto 0) = x"FF") then
+         return 9x"100";
+      else
+         return '0' & unsigned(cut(7 downto 0));
+      end if;
+   end function;
+
+   -- count is 0 to 8: with bit 3 set all other bits are zero
+   function mulCvg(value : unsigned(8 downto 0); count : unsigned(3 downto 0)) return unsigned is
+      variable part0 : unsigned(12 downto 0) := (others => '0');
+      variable part1 : unsigned(12 downto 0) := (others => '0');
+      variable part2 : unsigned(12 downto 0) := (others => '0');
+   begin
+      if (count(0) = '1') then part0(8 downto 0) := value; end if;
+      if (count(1) = '1') then part1(9 downto 1) := value; end if;
+      if (count(3) = '1') then 
+         part2(11 downto 3) := value;
+      elsif (count(2) = '1') then
+         part2(10 downto 2) := value;
+      end if;
+      return part0 + part1 + part2;
+   end function;
 
 begin 
 
-   mode_sub1 <= settings_combineMode.combine_sub_a_A_0 when (mode2 = '1' and step2 = '1') else settings_combineMode.combine_sub_a_A_1;
-   mode_sub2 <= settings_combineMode.combine_sub_b_A_0 when (mode2 = '1' and step2 = '1') else settings_combineMode.combine_sub_b_A_1;
-   mode_mul  <= settings_combineMode.combine_mul_A_0   when (mode2 = '1' and step2 = '1') else settings_combineMode.combine_mul_A_1;
-   mode_add  <= settings_combineMode.combine_add_A_0   when (mode2 = '1' and step2 = '1') else settings_combineMode.combine_add_A_1;
-   
    process (all)
    begin
       
       alpha_sub1 <= (others => '0');
       case (to_integer(mode_sub1)) is
-         when 0 => alpha_sub1 <= combine_alpha_next;
+         when 0 => alpha_sub1 <= combiner_cut(9 downto 0);
          when 1 => alpha_sub1 <= "00" & signed(tex_alpha);
          when 2 => alpha_sub1 <= "00" & signed(tex2_alpha);
          when 3 => alpha_sub1 <= "00" & signed(settings_primcolor.prim_A);
@@ -89,7 +118,7 @@ begin
       
       alpha_sub2 <= (others => '0');
       case (to_integer(mode_sub2)) is
-         when 0 => alpha_sub2 <= combine_alpha_next;
+         when 0 => alpha_sub2 <= combiner_cut(9 downto 0);
          when 1 => alpha_sub2 <= "00" & signed(tex_alpha);
          when 2 => alpha_sub2 <= "00" & signed(tex2_alpha);
          when 3 => alpha_sub2 <= "00" & signed(settings_primcolor.prim_A);
@@ -115,7 +144,7 @@ begin
       
       alpha_add <= (others => '0');
       case (to_integer(mode_add)) is
-         when 0 => alpha_add <= combine_alpha_next;
+         when 0 => alpha_add <= combiner_cut(9 downto 0);
          when 1 => alpha_add <= "00" & signed(tex_alpha);
          when 2 => alpha_add <= "00" & signed(tex2_alpha);
          when 3 => alpha_add <= "00" & signed(settings_primcolor.prim_A);
@@ -129,25 +158,25 @@ begin
    end process;
    
    combiner_sub <= alpha_sub1 - alpha_sub2;
-   combiner_mul <= combiner_sub * alpha_mul; 
-   combiner_add <= combiner_mul + (alpha_add & x"80");
+   combiner_mul <= op_sub * op_mul; 
+   combiner_add <= combiner_mul + (op_add & x"80");
    combiner_cut <= combiner_add(19 downto 8);
    
    
-   combiner_result <= 9x"000" when (combiner_cut(8 downto 7) = "11") else
-                      9x"100" when (combiner_cut(8) = '1' or combiner_cut(7 downto 0) = x"FF") else
-                      '0' & unsigned(combiner_cut(7 downto 0));
+   -- STAGE_COVERAGE
+   combiner_result  <= clampAlpha(combine_cut_1);
+   combiner_result2 <= clampAlpha(combine_cut_2);
                       
-   cvgmul <= (combiner_result * cvgCount) + 4;
+   cvgmul <= mulCvg(combiner_result, cvgCount) + 4;
    
    cvgCount_select <= cvgmul(11 downto 8) when (settings_otherModes.cvgTimesAlpha = '1') else cvgCount;
 
    cvg_overflow <= '1' when (cvgFB + cvgCount_select >= 8) else '0';
 
-   combine_alpha_save <= combine_alpha_next;
+   combine_alpha_save <= combiner_cut(9 downto 0);
    
    -- combine2
-   cvgmul2 <= (combiner_result2 * cvgCount2) + 4;
+   cvgmul2 <= mulCvg(combiner_result2, cvgCount) + 4;
 
    process (clk1x)
       variable calc_alpha : unsigned(8 downto 0);
@@ -157,8 +186,40 @@ begin
       
          error_combineAlpha <= '0';
          
+         -- mode for the next clock, which is step2 when 2 cycle mode is triggered
+         if (trigger = '1' and mode2 = '1') then
+            mode_sub1 <= settings_combineMode.combine_sub_a_A_0;
+            mode_sub2 <= settings_combineMode.combine_sub_b_A_0;
+            mode_mul  <= settings_combineMode.combine_mul_A_0;
+            mode_add  <= settings_combineMode.combine_add_A_0;
+         else
+            mode_sub1 <= settings_combineMode.combine_sub_a_A_1;
+            mode_sub2 <= settings_combineMode.combine_sub_b_A_1;
+            mode_mul  <= settings_combineMode.combine_mul_A_1;
+            mode_add  <= settings_combineMode.combine_add_A_1;
+         end if;
+         
+         -- STAGE_COMBINER, combiner_cut is the result of the operands loaded before
          if (step2 = '1' or trigger = '1') then
-            combine_alpha_next <= combiner_cut(9 downto 0);
+            op_sub <= combiner_sub;
+            op_mul <= alpha_mul;
+            op_add <= alpha_add;
+         end if;
+         
+         -- in 2 cycle mode the result is ready the clock after the trigger and must be kept until the next trigger
+         if (step2 = '1') then
+            combine_cut_hold <= combiner_cut(8 downto 0);
+         end if;
+         
+         -- STAGE_COMBCUT
+         if (trigger = '1') then
+            if (mode2 = '1') then
+               combine_cut_1 <= combine_cut_hold;
+            else
+               combine_cut_1 <= combiner_cut(8 downto 0);
+            end if;
+            combine_cut_2_next <= combiner_cut(8 downto 0); -- result of first cycle in 2 cycle mode
+            combine_cut_2      <= combine_cut_2_next;
          end if;
          
          calc_alpha := combiner_result;
@@ -187,17 +248,11 @@ begin
          end if;
          
          -- combine2
-         if (step2 = '1') then
-            combiner_result2 <= combiner_result;
-            cvgCount2        <= cvgCount;
-            ditherAlpha2     <= ditherAlpha;
-         end if;
-         
          calc_alpha2 := combiner_result2;
             
          if (settings_otherModes.alphaCvgSelect = '0') then
             if (settings_otherModes.key = '0') then
-               calc_alpha2 := combiner_result2 + to_integer(ditherAlpha2);
+               calc_alpha2 := combiner_result2 + to_integer(ditherAlpha);
             else
                error_combineAlpha <= '1'; -- todo: key alpha mode
             end if;
@@ -205,7 +260,7 @@ begin
             if (settings_otherModes.cvgTimesAlpha = '1') then
                calc_alpha2 := cvgmul2(11 downto 3);
             else 
-               calc_alpha2 := cvgCount2(3 downto 0) & "00000";
+               calc_alpha2 := cvgCount(3 downto 0) & "00000";
             end if;
          end if;
             

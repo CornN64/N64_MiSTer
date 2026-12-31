@@ -139,6 +139,17 @@ architecture arch of DDR3Mux is
    
    signal RAMSIZE8_2x   : std_logic;
    
+   -- request selection: 1. select index, 2. select request data, 3. usage in state machine
+   signal arb_valid     : std_logic := '0';
+   signal arb_index     : integer range 0 to DDR3MUXCOUNT - 1 := 0;
+   signal sel_valid     : std_logic := '0';
+   signal sel_index     : integer range 0 to DDR3MUXCOUNT - 1 := 0;
+   signal sel_dataWrite : std_logic_vector(63 downto 0) := (others => '0');
+   signal sel_writeMask : std_logic_vector(7 downto 0) := (others => '0');
+   signal sel_address   : unsigned(27 downto 0) := (others => '0');
+   signal sel_burst     : unsigned(9 downto 0) := (others => '0');
+   signal sel_rnw       : std_logic := '0';
+   
    type tdone is array(0 to DDR3MUXCOUNT - 1) of std_logic_vector(1 downto 0);
    signal done    : tdone := (others => (others => '0'));
    signal granted : tdone := (others => (others => '0'));
@@ -203,7 +214,7 @@ begin
 
    process (clk2x)
       variable activeRequest : std_logic;
-      variable activeIndex   : integer range 0 to DDR3MUXCOUNT - 1;
+      variable activeIndex   : integer range 0 to DDR3MUXCOUNT - 1 := 0;
    begin
       if rising_edge(clk2x) then
       
@@ -246,7 +257,7 @@ begin
                req_latched(i) <= '1';
             end if;
             
-            if (req_latched(i) = '1') then
+            if (req_latched(i) = '1' or rdram_request(i) = '1') then
                activeRequest := '1';
                activeIndex   := i;
             end if;
@@ -266,11 +277,22 @@ begin
             
          end loop;
 
+         arb_valid     <= activeRequest;
+         arb_index     <= activeIndex;
+         
+         sel_valid     <= arb_valid;
+         sel_index     <= arb_index;
+         sel_dataWrite <= rdram_dataWrite(arb_index);
+         sel_writeMask <= rdram_writeMask(arb_index);
+         sel_address   <= rdram_address(arb_index);
+         sel_burst     <= rdram_burstcount(arb_index);
+         sel_rnw       <= rdram_rnw(arb_index);
+
          -- main statemachine
          case (ddr3State) is
             when IDLE =>
                
-               lastIndex    <= activeIndex;
+               lastIndex    <= sel_index;
                timeoutCount <= (others => '0');
             
                if (ddr3_BUSY = '0' or ddr3_WE = '0') then
@@ -293,18 +315,20 @@ begin
                         error_outPI  <= '1';
                      end if; 
                   
-                  elsif (activeRequest = '1') then
+                  elsif (sel_valid = '1') then
                   
-                     req_latched(activeIndex) <= '0';
-                     ddr3_DIN                 <= rdram_dataWrite(activeIndex);
-                     ddr3_BE                  <= rdram_writeMask(activeIndex);
-                     ddr3_ADDR(24 downto 0)   <= std_logic_vector(rdram_address(activeIndex)(27 downto 3));
+                     req_latched(sel_index) <= '0';
+                     arb_valid                <= '0'; -- could still contain the request that is started now
+                     sel_valid                <= '0';
+                     ddr3_DIN                 <= sel_dataWrite;
+                     ddr3_BE                  <= sel_writeMask;
+                     ddr3_ADDR(24 downto 0)   <= std_logic_vector(sel_address(27 downto 3));
                      
-                     slowcnt <= resize(slow & "000", 11) + rdram_burstcount(activeIndex);
+                     slowcnt <= resize(slow & "000", 11) + sel_burst;
                      
-                     if (rdram_burstcount(activeIndex)(9 downto 8) = "00") then
-                        ddr3_BURSTCNT  <= std_logic_vector(rdram_burstcount(activeIndex)(7 downto 0));
-                        readCount      <= rdram_burstcount(activeIndex)(7 downto 0);
+                     if (sel_burst(9 downto 8) = "00") then
+                        ddr3_BURSTCNT  <= std_logic_vector(sel_burst(7 downto 0));
+                        readCount      <= sel_burst(7 downto 0);
                         lastReadReq    <= '1';
                      else
                         ddr3_BURSTCNT  <= x"FF";
@@ -312,25 +336,25 @@ begin
                         lastReadReq    <= '0';
                      end if;
                      
-                     remain    <= rdram_burstcount(activeIndex) - 16#FF#;
+                     remain    <= sel_burst - 16#FF#;
    
-                     if (rdram_rnw(activeIndex) = '1') then
+                     if (sel_rnw = '1') then
                         ddr3State                     <= WAITREAD;
                         ddr3_RD                       <= '1';
-                        granted(activeIndex)          <= use2Xclock & '1'; 
-                        rdram_granted2X(activeIndex)  <= '1';
+                        granted(sel_index)          <= use2Xclock & '1'; 
+                        rdram_granted2X(sel_index)  <= '1';
                      else
                         ddr3_WE                       <= '1';
-                        done(activeIndex)             <= use2Xclock & '1'; 
+                        done(sel_index)             <= use2Xclock & '1'; 
                      end if;
                      
                      -- writing/reading behind ram
-                     if ((RAMSIZE8_2x = '1' and rdram_address(activeIndex)(27 downto 23) > 0) or (RAMSIZE8_2x = '0' and rdram_address(activeIndex)(27 downto 22) > 0)) then
-                        if (activeIndex /= DDR3MUX_SS and activeIndex /= DDR3MUX_DD) then
-                           if (activeIndex /= DDR3MUX_VI) then -- VI reading cannot damage and request outside will happen, e.g. reading previous line with framebuffer at Address 0
+                     if ((RAMSIZE8_2x = '1' and sel_address(27 downto 23) > 0) or (RAMSIZE8_2x = '0' and sel_address(27 downto 22) > 0)) then
+                        if (sel_index /= DDR3MUX_SS and sel_index /= DDR3MUX_DD) then
+                           if (sel_index /= DDR3MUX_VI) then -- VI reading cannot damage and request outside will happen, e.g. reading previous line with framebuffer at Address 0
                               error_outReq   <= '1';
                            end if;
-                           if (rdram_rnw(activeIndex) = '1') then
+                           if (sel_rnw = '1') then
                               ddr3_ADDR(24 downto 0) <= 25x"100000";
                            else
                               ddr3_WE <= '0';

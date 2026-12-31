@@ -27,7 +27,8 @@ entity cpu_instrcache is
       read_addr2        : in  unsigned(31 downto 0);
       read_addrCompare1 : in  unsigned(31 downto 0);
       read_addrCompare2 : in  unsigned(31 downto 0);
-      read_hit          : out std_logic;
+      read_hit1         : out std_logic;
+      read_hit2         : out std_logic;
       read_data         : out std_logic_vector(31 downto 0) := (others => '0');
       
       fill_request      : in  std_logic;
@@ -58,8 +59,6 @@ architecture arch of cpu_instrcache is
    signal tag_q_b2         : std_logic_vector(20 downto 0);
    signal fill_addrTag_sav : unsigned(13 downto 0) := (others => '0');
 
-   signal read_hit1        : std_logic;
-   signal read_hit2        : std_logic;
 
    -- data
    signal fill_addrTag_1x  : unsigned(8 downto 0) := (others => '0');
@@ -85,8 +84,6 @@ architecture arch of cpu_instrcache is
 begin 
 
    -- use two tag rams, so different fetch paths can be calculated in parallel to improve timing
-
-   read_hit <= read_hit2 when (read_select = '1') else read_hit1;
 
    ------------------ tags
    itagram1 : entity mem.RamMLAB

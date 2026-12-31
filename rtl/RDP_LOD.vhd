@@ -32,7 +32,8 @@ end entity;
 
 architecture arch of RDP_LOD is
    
-   signal lodclamp  : std_logic;
+   signal lodclamp_calc : std_logic;
+   signal lodclamp      : std_logic := '0';
    
    -- LOD
    signal delta_S_X     : signed(17 downto 0);
@@ -47,7 +48,8 @@ architecture arch of RDP_LOD is
    signal delta_T_Yneg  : signed(16 downto 0);   
    signal delta_Y       : signed(16 downto 0); 
    
-   signal lod           : unsigned(14 downto 0);
+   signal lod_calc      : unsigned(14 downto 0);
+   signal lod           : unsigned(14 downto 0) := (others => '0');
       
    -- LOD fraction      
    signal magnify       : std_logic;
@@ -62,7 +64,7 @@ architecture arch of RDP_LOD is
    
 begin 
 
-   lodclamp <= '1' when (texture_S(18 downto 17)       /= 0 or texture_T(18 downto 17)       /= 0 or
+   lodclamp_calc <= '1' when (texture_S(18 downto 17)       /= 0 or texture_T(18 downto 17)       /= 0 or
                          texture_S_nextX(18 downto 17) /= 0 or texture_T_nextX(18 downto 17) /= 0 or
                          texture_S_nextY(18 downto 17) /= 0 or texture_T_nextY(18 downto 17) /= 0) else '0';
 
@@ -87,13 +89,13 @@ begin
    begin
    
       if (delta_Y < 0 and delta_X < 0) then
-         lod <= (others => '0');
+         lod_calc <= (others => '0');
       elsif (delta_Y > delta_X) then
-         lod <= unsigned(delta_Y(14 downto 0));
-         if (delta_Y(16 downto 14) = "111") then lod(14) <= '1'; end if;
+         lod_calc <= unsigned(delta_Y(14 downto 0));
+         if (delta_Y(16 downto 14) = "111") then lod_calc(14) <= '1'; end if;
       else
-         lod <= unsigned(delta_X(14 downto 0));
-         if (delta_X(16 downto 14) = "111") then lod(14) <= '1'; end if;
+         lod_calc <= unsigned(delta_X(14 downto 0));
+         if (delta_X(16 downto 14) = "111") then lod_calc(14) <= '1'; end if;
       end if;
       
    end process;
@@ -214,6 +216,11 @@ begin
    
          if (trigger = '1') then
 
+            -- STAGE_LODCALC
+            lod        <= lod_calc;
+            lodclamp   <= lodclamp_calc;
+
+            -- STAGE_LOD
             lod_frac   <= lodfrac;
             tile0_out  <= tile0;
             tile1_out  <= tile1;

@@ -7,6 +7,12 @@ use work.pFunctions.all;
 use work.pexport.all;
 
 entity cpu is
+   generic
+   (
+      COUNTHACK_ON          : std_logic := '0'; -- slow down COP0 COUNT when clk93 is faster than 93.75 MHz
+      COUNTHACK_CLK1        : integer := 3;     -- COUNT rate is CLK1/CLK2 of clk93
+      COUNTHACK_CLK2        : integer := 4
+   );
    port 
    (
       clk1x                 : in  std_logic;
@@ -118,6 +124,12 @@ architecture arch of cpu is
    signal writefifo_Rd                 : std_logic := '0';
    signal writefifo_Empty              : std_logic;
    signal writefifo_block              : std_logic;
+   signal writefifo_wrIntern           : std_logic;
+   signal writefifo_rdIntern           : std_logic;
+   signal writefifo_free               : std_logic;
+   signal writefifo_bypass             : std_logic;
+   signal writefifo_valid              : std_logic := '0';
+   signal writefifo_data               : std_logic_vector(107 downto 0) := (others => '0');
    signal writefifo_cnt                : integer range 0 to 7;
           
    signal writefifo_rd_1x              : std_logic := '0';
@@ -198,12 +210,24 @@ architecture arch of cpu is
    signal FetchAddrTLBMuxed1           : unsigned(31 downto 0) := (others => '0'); 
    signal FetchAddrTLBMuxed2           : unsigned(31 downto 0) := (others => '0'); 
    signal FetchAddrSelect              : std_logic;
+   signal fetchCache1                  : std_logic;
+   signal fetchCache2                  : std_logic;
    signal fetchCache                   : std_logic;
+   signal fetchTLBMiss1                : std_logic;
+   signal fetchTLBMiss2                : std_logic;
+   signal fetchStall1                  : std_logic;
+   signal fetchStall2                  : std_logic;
+   signal fetchFill1                   : std_logic;
+   signal fetchFill2                   : std_logic;
+   signal fetchMem1                    : std_logic;
+   signal fetchMem2                    : std_logic;
    signal useCached_data               : std_logic := '0';
    
    signal fill_addrTag                 : unsigned(31 downto 0) := (others => '0'); 
    signal instrcache_request           : std_logic;
    signal instrcache_active            : std_logic := '0';
+   signal instrcache_hit1              : std_logic;
+   signal instrcache_hit2              : std_logic;
    signal instrcache_hit               : std_logic;
    signal instrcache_data              : std_logic_vector(31 downto 0);
    signal instrcache_fill              : std_logic := '0';
@@ -542,10 +566,14 @@ architecture arch of cpu is
    signal region_unused                : std_logic;
    
    signal TLB_ss_load                  : std_logic;
+   signal TLB_instrMapped1             : std_logic;
+   signal TLB_instrMapped2             : std_logic;
    signal TLB_instrMapped              : std_logic;
+   signal TLB_instrEna                 : std_logic;
    signal TLB_instrReq                 : std_logic;
    signal TLB_instrUseCache            : std_logic;
-   signal TLB_instrStall               : std_logic;
+   signal TLB_instrMiss1               : std_logic;
+   signal TLB_instrMiss2               : std_logic;
    signal TLB_instrUnStall             : std_logic;
    signal TLB_instrAddrOutFound        : unsigned(31 downto 0);   
    signal TLB_instrAddrOutLookup       : unsigned(31 downto 0);   
@@ -798,12 +826,36 @@ begin
       clk       => clk93,
       reset     => reset_93,  
       Din       => writefifo_Din,     
-      Wr        => writefifo_wr,      
+      Wr        => writefifo_wrIntern,      
       Full      => error_fifo,    
       Dout      => writefifo_Dout,    
-      Rd        => writefifo_Rd,      
+      Rd        => writefifo_rdIntern,      
       Empty     => writefifo_Empty
    );
+   
+   -- oldest entry is kept in a register, so the path to clk1x does not contain the LUTRAM of the fifo
+   -- if fifo is empty, new requests go directly to the register, so there is no additional latency
+   writefifo_free     <= writefifo_Rd or (not writefifo_valid);
+   writefifo_bypass   <= writefifo_wr and writefifo_Empty and writefifo_free;
+   writefifo_wrIntern <= writefifo_wr and (not writefifo_bypass);
+   writefifo_rdIntern <= writefifo_free and (not writefifo_Empty);
+   
+   process (clk93)
+   begin
+      if (rising_edge(clk93)) then
+         if (writefifo_free = '1') then
+            if (writefifo_Empty = '0') then
+               writefifo_data <= writefifo_Dout;
+            else
+               writefifo_data <= writefifo_Din;
+            end if;
+            writefifo_valid <= writefifo_wr or (not writefifo_Empty);
+         end if;
+         if (reset_93 = '1') then
+            writefifo_valid <= '0';
+         end if;
+      end if;
+   end process;
    
    writefifo_block <= '1' when (writefifo_cnt >= 4 or (writefifo_cnt = 3 and writefifo_wr = '1')) else '0';
    
@@ -823,30 +875,31 @@ begin
             
             case (memstate) is
                when MEMSTATE_IDLE => 
+                  -- only used together with mem_request, so these can be loaded unconditionally
+                  mem_dataWrite     <= writefifo_data(63 downto 0);
+                  mem_address       <= unsigned(writefifo_data(95 downto 64));
+                  mem_writeMask     <= writefifo_data(103 downto 96);
+                  mem_req64         <= writefifo_data(106);
                
                   if (ce_1x = '1') then
                   
-                     if (writefifo_Empty = '0') then
+                     if (writefifo_valid = '1') then
                      
                         writefifo_rd_1x   <= '1';
                         memstate          <= MEMSTATE_BUSY;
                         mem_request       <= '1';
                         memoryMuxStage4   <= '1';
-                        mem_dataWrite     <= writefifo_Dout(63 downto 0);
-                        mem_address       <= unsigned(writefifo_Dout(95 downto 64));
-                        mem_writeMask     <= writefifo_Dout(103 downto 96);
-                        memoryMuxStage4   <= writefifo_Dout(104);
-                        mem_rnw           <= writefifo_Dout(105);
-                        mem_req64         <= writefifo_Dout(106);
+                        memoryMuxStage4   <= writefifo_data(104);
+                        mem_rnw           <= writefifo_data(105);
                         
                         mem_size          <= "001";
                         
-                        if (writefifo_Dout(104) = '1' and writefifo_Dout(107) = '1') then
+                        if (writefifo_data(104) = '1' and writefifo_data(107) = '1') then
                            mem_size          <= "010";
                            datacache_active  <= '1';
                         end if;
                         
-                        if (writefifo_Dout(104) = '0' and writefifo_Dout(107) = '1') then
+                        if (writefifo_data(104) = '0' and writefifo_data(107) = '1') then
                            mem_size          <= "100";
                            instrcache_active  <= '1';
                         end if;
@@ -1036,7 +1089,8 @@ begin
       read_addr2        => FetchAddr2(31 downto 0),
       read_addrCompare1 => FetchAddrTLBMuxed1,
       read_addrCompare2 => FetchAddrTLBMuxed2,
-      read_hit          => instrcache_hit,
+      read_hit1         => instrcache_hit1,
+      read_hit2         => instrcache_hit2,
       read_data         => instrcache_data,
       
       fill_request      => instrcache_fill,
@@ -1054,24 +1108,57 @@ begin
       SS_reset          => SS_reset
    );
    
-   fetchCache     <= '0' when (INSTRCACHEON = '0') else
-                     TLB_instrUseCache when (TLB_instrMapped = '1') else
+   -- FetchAddrSelect depends on the branch compare and arrives late, so everything is calculated for both fetch addresses in parallel 
+   -- and only selected as the last step
+   fetchCache1    <= '0' when (INSTRCACHEON = '0') else
+                     TLB_instrUseCache when (TLB_instrMapped1 = '1') else
                      '1' when (FetchAddr1(31 downto 29) = "100") else  -- todo: only in kernelmode and only in 32bit mode
                      '0';
    
+   fetchCache2    <= '0' when (INSTRCACHEON = '0') else
+                     TLB_instrUseCache when (TLB_instrMapped2 = '1') else
+                     '1' when (FetchAddr1(31 downto 29) = "100") else  -- uses address 1, assuming a branch doesn't change the region
+                     '0';
+                     
+   fetchCache     <= fetchCache2 when (FetchAddrSelect = '1') else fetchCache1;
+   
+   instrcache_hit <= instrcache_hit2 when (FetchAddrSelect = '1') else instrcache_hit1;
+   
+   -- only valid when a new fetch is started
+   fetchTLBMiss1  <= TLB_instrMapped1 and TLB_instrMiss1 and TLB_instrEna;
+   fetchTLBMiss2  <= TLB_instrMapped2 and TLB_instrMiss2 and TLB_instrEna;
+   
+   fetchFill1     <= fetchCache1 and (not instrcache_hit1) and not fetchTLBMiss1;
+   fetchFill2     <= fetchCache2 and (not instrcache_hit2) and not fetchTLBMiss2;
+   
+   fetchMem1      <= (not fetchCache1) and not fetchTLBMiss1;
+   fetchMem2      <= (not fetchCache2) and not fetchTLBMiss2;
+   
+   fetchStall1    <= fetchTLBMiss1 or (not fetchCache1) or (not instrcache_hit1);
+   fetchStall2    <= fetchTLBMiss2 or (not fetchCache2) or (not instrcache_hit2);
+   
    FetchAddr <= FetchAddr2 when (FetchAddrSelect = '1') else FetchAddr1;
    
-   FetchAddrTLBMuxed1 <= TLB_instrAddrOutFound when (TLB_instrMapped = '1') else FetchAddr1(31 downto 0);
-   FetchAddrTLBMuxed2 <= TLB_instrAddrOutFound when (TLB_instrMapped = '1') else FetchAddr2(31 downto 0);
+   FetchAddrTLBMuxed1 <= TLB_instrAddrOutFound when (TLB_instrMapped1 = '1') else FetchAddr1(31 downto 0);
+   FetchAddrTLBMuxed2 <= TLB_instrAddrOutFound when (TLB_instrMapped2 = '1') else FetchAddr2(31 downto 0);
 
    -- running from 64 bit sections currently not fully supported to not screw up FPGA route timing
-   TLB_instrMapped <= '1' when (bit64region = '1' and FetchAddr(63 downto 60) < 8) else
-                      '1' when (bit64region = '0' and privilegeMode = "00" and (FetchAddr(31 downto 29) < 4 or FetchAddr(31 downto 29) = 6 or FetchAddr(31 downto 29) = 7)) else
-                      '1' when (bit64region = '0' and privilegeMode = "01" and (FetchAddr(31 downto 29) < 4 or FetchAddr(31 downto 29) = 6)) else
-                      '1' when (bit64region = '0' and privilegeMode = "10" and (FetchAddr(31 downto 29) < 4)) else
-                      '0';
+   TLB_instrMapped1 <= '1' when (bit64region = '1' and FetchAddr1(63 downto 60) < 8) else
+                       '1' when (bit64region = '0' and privilegeMode = "00" and (FetchAddr1(31 downto 29) < 4 or FetchAddr1(31 downto 29) = 6 or FetchAddr1(31 downto 29) = 7)) else
+                       '1' when (bit64region = '0' and privilegeMode = "01" and (FetchAddr1(31 downto 29) < 4 or FetchAddr1(31 downto 29) = 6)) else
+                       '1' when (bit64region = '0' and privilegeMode = "10" and (FetchAddr1(31 downto 29) < 4)) else
+                       '0';
+
+   TLB_instrMapped2 <= '1' when (bit64region = '1' and FetchAddr2(63 downto 60) < 8) else
+                       '1' when (bit64region = '0' and privilegeMode = "00" and (FetchAddr2(31 downto 29) < 4 or FetchAddr2(31 downto 29) = 6 or FetchAddr2(31 downto 29) = 7)) else
+                       '1' when (bit64region = '0' and privilegeMode = "01" and (FetchAddr2(31 downto 29) < 4 or FetchAddr2(31 downto 29) = 6)) else
+                       '1' when (bit64region = '0' and privilegeMode = "10" and (FetchAddr2(31 downto 29) < 4)) else
+                       '0';
+
+   TLB_instrMapped <= TLB_instrMapped2 when (FetchAddrSelect = '1') else TLB_instrMapped1;
                       
-   TLB_instrReq <= '1' when (TLB_instrMapped = '1' and (stall = 0 or TLB_ss_load = '1')) else '0';
+   TLB_instrEna <= '1' when (stall = 0 or TLB_ss_load = '1') else '0';
+   TLB_instrReq <= TLB_instrMapped and TLB_instrEna;
    
    process (clk93)
    begin
@@ -1153,17 +1240,15 @@ begin
                   fill_addrTag <= FetchAddr(31 downto 0);
                end if;
       
-               if (TLB_instrStall = '1') then
-                  stall1          <= '1'; 
-               elsif (fetchCache = '1') then
-                  if (instrcache_hit = '0') then
-                     instrcache_fill    <= '1';
-                     stall1             <= '1';
-                  end if;
+               if (FetchAddrSelect = '1') then
+                  instrcache_fill <= fetchFill2;
+                  mem1_request    <= fetchMem2;
+                  stall1          <= fetchStall2;
                else
-                  mem1_request    <= '1';
-                  stall1          <= '1';     
-               end  if;  
+                  instrcache_fill <= fetchFill1;
+                  mem1_request    <= fetchMem1;
+                  stall1          <= fetchStall1;
+               end if;
                
             end if;
               
@@ -3325,6 +3410,12 @@ begin
    
    
    icop0 : entity work.cpu_cop0
+   generic map
+   (
+      COUNTHACK_ON            => COUNTHACK_ON,
+      COUNTHACK_CLK1          => COUNTHACK_CLK1,
+      COUNTHACK_CLK2          => COUNTHACK_CLK2
+   )
    port map
    (
       clk93                   => clk93,
@@ -3400,8 +3491,12 @@ begin
       TLB_instrReq            => TLB_instrReq,
       TLB_ss_load             => TLB_ss_load,
       TLB_instrAddrIn         => FetchAddr,
+      TLB_instrAddrIn1        => FetchAddr1,
+      TLB_instrAddrIn2        => FetchAddr2,
+      TLB_instrAddrSelect     => FetchAddrSelect,
       TLB_instrUseCache       => TLB_instrUseCache,
-      TLB_instrStall          => TLB_instrStall,
+      TLB_instrMiss1          => TLB_instrMiss1,
+      TLB_instrMiss2          => TLB_instrMiss2,
       TLB_instrUnStall        => TLB_instrUnStall,
       TLB_instrAddrOutFound   => TLB_instrAddrOutFound,
       TLB_instrAddrOutLookup  => TLB_instrAddrOutLookup,

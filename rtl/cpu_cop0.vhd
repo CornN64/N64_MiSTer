@@ -88,8 +88,12 @@ entity cpu_cop0 is
       TLB_instrReq            : in  std_logic;
       TLB_ss_load             : in  std_logic;
       TLB_instrAddrIn         : in  unsigned(63 downto 0);
+      TLB_instrAddrIn1        : in  unsigned(63 downto 0);
+      TLB_instrAddrIn2        : in  unsigned(63 downto 0);
+      TLB_instrAddrSelect     : in  std_logic;
       TLB_instrUseCache       : out std_logic;
-      TLB_instrStall          : out std_logic;
+      TLB_instrMiss1          : out std_logic;
+      TLB_instrMiss2          : out std_logic;
       TLB_instrUnStall        : out std_logic;
       TLB_instrAddrOutFound   : out unsigned(31 downto 0);
       TLB_instrAddrOutLookup  : out unsigned(31 downto 0);
@@ -1236,8 +1240,12 @@ begin
       TLB_Req              => TLB_instrReq,   
       TLB_ss_load          => TLB_ss_load,
       TLB_AddrIn           => TLB_instrAddrIn, 
+      TLB_AddrIn1          => TLB_instrAddrIn1, 
+      TLB_AddrIn2          => TLB_instrAddrIn2, 
+      TLB_AddrSelect       => TLB_instrAddrSelect, 
       TLB_useCache         => TLB_instrUseCache,  
-      TLB_Stall            => TLB_instrStall,  
+      TLB_Miss1            => TLB_instrMiss1,  
+      TLB_Miss2            => TLB_instrMiss2,  
       TLB_UnStall          => TLB_instrUnStall,
       TLB_AddrOutFound     => TLB_instrAddrOutFound,
       TLB_AddrOutLookup    => TLB_instrAddrOutLookup,

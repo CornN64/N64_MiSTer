@@ -47,6 +47,13 @@ architecture arch of RDP_PerspCorr is
    signal pipeIn_T_1          : signed(15 downto 0) := (others => '0');
    signal pipeInWShift_1      : integer range 0 to 14 := 0;
    signal pipeInWCarry_1      : std_logic := '0';
+   
+   signal wslopeMul_1         : signed(17 downto 8) := (others => '0');
+   signal pipeIn_S_0          : signed(15 downto 0) := (others => '0');
+   signal pipeIn_T_0          : signed(15 downto 0) := (others => '0');
+   signal pipeInWShift_0      : integer range 0 to 14 := 0;
+   signal pipeInWCarry_0      : std_logic := '0';
+   signal pipeInWtemppoint_0  : signed(15 downto 0) := (others => '0');
   
 begin 
 
@@ -76,15 +83,24 @@ begin
 
             -- ######### STAGE_INPUT ############################
 
-            wslopeResult   <= pipeInWtemppoint + to_integer(wslopeMul(17 downto 8));
-            pipeIn_S_1     <= pipeIn_S;    
-            pipeIn_T_1     <= pipeIn_T;    
-            pipeInWShift_1 <= pipeInWShift;
-            pipeInWCarry_1 <= pipeInWCarry;
+            wslopeMul_1        <= wslopeMul(17 downto 8);
+            pipeInWtemppoint_0 <= pipeInWtemppoint;
+            pipeIn_S_0         <= pipeIn_S;    
+            pipeIn_T_0         <= pipeIn_T;    
+            pipeInWShift_0     <= pipeInWShift;
+            pipeInWCarry_0     <= pipeInWCarry;
+            
+            -- ######### STAGE_WSLOPE ###########################
+
+            wslopeResult   <= pipeInWtemppoint_0 + to_integer(wslopeMul_1);
+            pipeIn_S_1     <= pipeIn_S_0;    
+            pipeIn_T_1     <= pipeIn_T_0;    
+            pipeInWShift_1 <= pipeInWShift_0;
+            pipeInWCarry_1 <= pipeInWCarry_0;
             
             WMask <= x"20000000";
             for i in 0 to 14 loop
-               if (pipeInWShift < i) then WMask(i + 14) <= '1'; end if;
+               if (pipeInWShift_0 < i) then WMask(i + 14) <= '1'; end if;
             end loop;
             
             -- ######### STAGE_PERSPCOR #########################

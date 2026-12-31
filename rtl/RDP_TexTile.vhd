@@ -33,11 +33,21 @@ end entity;
 
 architecture arch of RDP_TexTile is
 
-   signal coord            : signed(15 downto 0);
-   signal coord_1          : signed(15 downto 0) := (others => '0');
+   type ttilecoord is record
+      shifted   : signed(15 downto 0);
+      tmax      : unsigned(11 downto 0);
+      tmin      : unsigned(11 downto 0);
+      clamp     : std_logic;
+      mirror    : std_logic;
+      mask      : unsigned(3 downto 0);
+   end record;
+   constant TILECOORDINIT  : ttilecoord := (clamp => '0', mirror => '0', shifted => (others => '0'), mask => (others => '0'), others => (others => '0'));
+   
+   signal tc_new           : ttilecoord;
+   signal tc_1             : ttilecoord := TILECOORDINIT;
+   signal tc_2             : ttilecoord := TILECOORDINIT;
+   signal tc               : ttilecoord := TILECOORDINIT;
 
-   signal shifted          : signed(15 downto 0);
-            
    signal relative         : signed(16 downto 0);
    signal relative1        : signed(16 downto 0);
    
@@ -82,27 +92,44 @@ architecture arch of RDP_TexTile is
 
 begin 
 
-   coord <= coordIn; -- when (mode2 = '0') else coord_1;
+   -- STAGE_TILE
+   tc_new.shifted <= shift_right(coordIn, to_integer(tile_shift)) when (tile_shift < 11) else
+                     coordIn sll (16 - to_integer(tile_shift));
+   tc_new.tmax    <= tile_max;
+   tc_new.tmin    <= tile_min;
+   tc_new.clamp   <= tile_clamp;
+   tc_new.mirror  <= tile_mirror;
+   tc_new.mask    <= tile_mask;
 
+   -- in 2 cycle mode texel 2 is processed in step2, texel 1 afterwards at the trigger
+   -- the selection is done one clock ahead, so tc comes directly from a register
    process (clk1x)
    begin
       if rising_edge(clk1x) then
       
-         if (trigger = '1' or step2 = '1') then
-            coord_1 <= coordIn;
+         if (trigger = '1') then
+            tc_1 <= tc_new;
+            if (mode2 = '1') then
+               tc <= tc_2;
+            else
+               tc <= tc_new;
+            end if;
+         end if;
+         
+         if (step2 = '1') then
+            tc_2 <= tc_new;
+            tc   <= tc_1;
          end if;
          
       end if;
    end process;
 
-   shifted <= shift_right(coord, to_integer(tile_shift)) when (tile_shift < 11) else
-              coord sll (16 - to_integer(tile_shift));
-   
-   relative  <= resize(shifted, 17) - to_integer(tile_min & "000");
-   relative1 <= resize(shifted, 17) - to_integer(tile_min & "000") + 32; -- next texel
+   -- STAGE_TEXCOORD
+   relative  <= resize(tc.shifted, 17) - to_integer(tc.tmin & "000");
+   relative1 <= resize(tc.shifted, 17) - to_integer(tc.tmin & "000") + 32; -- next texel
    
    -- clamp
-   clampMax  <= tile_max(11 downto 2) - tile_min(11 downto 2);
+   clampMax  <= tc.tmax(11 downto 2) - tc.tmin(11 downto 2);
    clampMax1 <= (clampMax(clampMax'left) & clampMax) + 1;
       
    process (all)
@@ -114,8 +141,8 @@ begin
       frac         <= unsigned(relative(4 downto 0));
    
       if (settings_otherModes.cycleType(1) = '0') then -- only in non-copy mode
-         if (tile_clamp = '1' or tile_mask = 0) then
-            if (to_integer(shifted(15 downto 3)) >= to_integer(tile_max)) then
+         if (tc.clamp = '1' or tc.mask = 0) then
+            if (to_integer(tc.shifted(15 downto 3)) >= to_integer(tc.tmax)) then
                clamp_index  <= clampMax(clampMax'left) & clampMax;
                clamp_index1 <= clampMax1;
                frac         <= (others => '0');
@@ -133,7 +160,7 @@ begin
    clamp_index3 <= clamp_index + 3;
    
    -- mask
-   maskShift   <= 10 when (tile_mask > 10) else to_integer(tile_mask);
+   maskShift   <= 10 when (tc.mask > 10) else to_integer(tc.mask);
    maskShifted <= shift_right(to_unsigned(16#FFFF#, 16), 16 - maskShift);
    mask        <= maskShifted(9 downto 0);
    
@@ -160,8 +187,8 @@ begin
       index_calc_2 <= clamp_index2(9 downto 0);
       index_calc_3 <= clamp_index3(9 downto 0);
       
-      if (tile_mask > 0) then
-         if (tile_mirror = '1') then
+      if (tc.mask > 0) then
+         if (tc.mirror = '1') then
             index_calc  <= wrapped_index  and mask;
             index_calc_1 <= wrapped_index1 and mask;
             index_calc_2 <= wrapped_index2 and mask;
@@ -190,20 +217,28 @@ begin
             index_out2 <= index_calc_2;
             index_out3 <= index_calc_3;
             index_1_N  <= index_calc_N_mux;
+            if (mode2 = '1') then
+               frac_out   <= frac_2;
+               index_out  <= index_2;
+               index_outN <= index_2_N;
+            else
+               frac_out   <= frac;
+               index_out  <= index_calc;
+               index_outN <= index_calc_N_mux;
+            end if;
          end if;
          
          if (step2 = '1') then
             frac_2     <= frac;
             index_2    <= index_calc;
             index_2_N  <= index_calc_N_mux;
+            frac_out   <= frac_1;
+            index_out  <= index_1;
+            index_outN <= index_1_N;
          end if;
       
       end if;
    end process;
-   
-   frac_out   <= frac_2    when (step2 = '1') else frac_1;   
-   index_out  <= index_2   when (step2 = '1') else index_1;  
-   index_outN <= index_2_N when (step2 = '1') else index_1_N;
    
 end architecture;
 

@@ -40,6 +40,7 @@ end entity;
 architecture arch of VI_filter is
 
    signal mid_color        : tcolor := (others => (others => '0'));
+   signal mid_color_0      : tcolor := (others => (others => '0'));
    signal mid_color_1      : tcolor := (others => (others => '0'));
 
    -- dedither
@@ -47,7 +48,8 @@ architecture arch of VI_filter is
    signal dedithercolor    : t_dedithercolor := (others => (others => (others => '0')));
 
    type t_deditheradd is array(0 to 2) of integer range -8 to +8;
-   signal dedither_add     : t_deditheradd;
+   signal dedither_new     : t_deditheradd;
+   signal dedither_add     : t_deditheradd := (others => 0);
    
    type t_dedither_result is array(0 to 2) of integer range -8 to 263;
    signal dedither_result  : t_dedither_result;
@@ -74,6 +76,12 @@ architecture arch of VI_filter is
    signal AA_result        : tcolor := (others => (others => '0'));
    
    -- pipelining
+   signal stageS_ena       : std_logic := '0';
+   signal stageS_border    : std_logic := '0';
+   signal stageS_x         : unsigned(9 downto 0) := (others => '0');        
+   signal stageS_y         : unsigned(9 downto 0) := (others => '0');
+   signal stageS_Mid       : tfetchelement := (others => (others => '0'));
+   
    signal stage0_ena       : std_logic := '0';
    signal stage0_border    : std_logic := '0';
    signal stage0_x         : unsigned(9 downto 0) := (others => '0');        
@@ -95,11 +103,27 @@ architecture arch of VI_filter is
    signal stage3_ena       : std_logic := '0';
    signal stage3_Pix       : tfetchelement := (others => (others => '0'));
    
+   -- 3 additions are faster than the way to a DSP block and back
+   function mulSmall(value : signed(9 downto 0); factor : unsigned(2 downto 0)) return signed is
+      variable part0 : signed(12 downto 0) := (others => '0');
+      variable part1 : signed(12 downto 0) := (others => '0');
+      variable part2 : signed(12 downto 0) := (others => '0');
+   begin
+      if (factor(0) = '1') then part0 := resize(value, 13); end if;
+      if (factor(1) = '1') then part1 := resize(value & '0', 13); end if;
+      if (factor(2) = '1') then part2 := resize(value & "00", 13); end if;
+      return part0 + part1 + part2;
+   end function;
+   
 begin 
 
    mid_color(0) <= proc_pixel_Mid.r;
    mid_color(1) <= proc_pixel_Mid.g;
    mid_color(2) <= proc_pixel_Mid.b;   
+   
+   mid_color_0(0) <= stageS_Mid.r;
+   mid_color_0(1) <= stageS_Mid.g;
+   mid_color_0(2) <= stageS_Mid.b;
    
    mid_color_1(0) <= stage0_Mid.r;
    mid_color_1(1) <= stage0_Mid.g;
@@ -125,11 +149,11 @@ begin
                dither_calc := dither_calc - 1;
             end if;
          end loop;
-         dedither_add(c) <= dither_calc;
+         dedither_new(c) <= dither_calc;
       end loop;
       
       for c in 0 to 2 loop
-         dedither_result(c) <= to_integer(mid_color(c)) + dedither_add(c);
+         dedither_result(c) <= to_integer(mid_color_0(c)) + dedither_add(c);
          if (dedither_result(c) > 255) then
             dedither_clamp(c) <= 255;
          else
@@ -143,6 +167,7 @@ begin
    iVI_filter_pen : entity work.VI_filter_pen 
    port map
    (
+      clk1x            => clk1x,
       proc_pixels_AA   => proc_pixels_AA,
       mid_color        => mid_color,
       penmin           => penmin,        
@@ -156,7 +181,7 @@ begin
          
          pendiff(i) <= ("00" & signed(penmin_1(i))) + ("00" & signed(penmax_1(i))) - ('0' & signed(mid_color_1(i)) & '0');
          
-         diff_mul(i) <= to_signed(to_integer(pendiff(i)) * to_integer(inv_c), 13);
+         diff_mul(i) <= mulSmall(pendiff(i), inv_c);
          
          diff_add4(i) <= diff_mul(i) + 4;
          
@@ -177,12 +202,20 @@ begin
    begin
       if rising_edge(clk1x) then
       
+         -- stage sort - sorting for AA and dedither sum
+         stageS_ena     <= proc_pixel;
+         stageS_border  <= proc_border;
+         stageS_x       <= proc_x;
+         stageS_y       <= proc_y;
+         stageS_Mid     <= proc_pixel_Mid;
+         dedither_add   <= dedither_new;
+      
          -- stage 0
-         stage0_ena     <= proc_pixel;
-         stage0_border  <= proc_border;
-         stage0_x       <= proc_x;
-         stage0_y       <= proc_y;
-         stage0_Mid     <= proc_pixel_Mid;
+         stage0_ena     <= stageS_ena;
+         stage0_border  <= stageS_border;
+         stage0_x       <= stageS_x;
+         stage0_y       <= stageS_y;
+         stage0_Mid     <= stageS_Mid;
          
          for i in 0 to 2 loop
             dedither_out(i) <= to_unsigned(dedither_clamp(i), 8);
@@ -191,7 +224,7 @@ begin
             penmax_1(i) <= penmax(i);
          end loop;
              
-         inv_c <= to_unsigned(7, 3) - proc_pixel_Mid.c;
+         inv_c <= to_unsigned(7, 3) - stageS_Mid.c;
          
          -- stage 1
          stage1_ena    <= stage0_ena;

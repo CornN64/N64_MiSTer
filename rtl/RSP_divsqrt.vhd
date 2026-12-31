@@ -13,6 +13,7 @@ entity RSP_divsqrt is
       
       CalcNew               : in  std_logic;
       CalcType              : in  VECTOR_CALCTYPE;
+      CalcSingle            : in  std_logic; -- VRCP, VSRQ
       CalcValue             : in  std_logic_vector(15 downto 0);
       
       writebackEna          : out std_logic := '0';
@@ -62,7 +63,7 @@ begin
 --############################### stage 3
 --##############################################################
    
-   inputData <= resize(signed(CalcValue), 32) when (CalcType = VCALC_VRCP or CalcType = VCALC_VSRQ or DivDP = '0') else
+   inputData <= resize(signed(CalcValue), 32) when (CalcSingle = '1' or DivDP = '0') else
                 DivIn & signed(CalcValue);
  
    inputXOR <= inputData xor (0 to 31 => inputData(31));

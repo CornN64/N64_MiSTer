@@ -127,6 +127,23 @@ architecture arch of VI_outProcess is
    signal gamma_in      : unsigned(13 downto 0);
    signal gamma_sqrt    : unsigned(7 downto 0);
 
+   -- additions are faster than the way to a DSP block and back
+   function mulFrac(value : signed(8 downto 0); factor : unsigned(4 downto 0)) return signed is
+      type tpart is array(0 to 4) of signed(14 downto 0);
+      variable part : tpart := (others => (others => '0'));
+      variable sum0 : signed(14 downto 0);
+      variable sum1 : signed(14 downto 0);
+   begin
+      for i in 0 to 4 loop
+         if (factor(i) = '1') then
+            part(i) := shift_left(resize(value, 15), i);
+         end if;
+      end loop;
+      sum0 := part(0) + part(1) + part(2);
+      sum1 := part(3) + part(4);
+      return sum0 + sum1;
+   end function;
+
 begin 
 
    outprocIdle <= '1' when (state = IDLE) else '0';
@@ -330,7 +347,7 @@ begin
    
       for i in 0 to 2 loop
          bi_sub(i)    <= signed('0' & bi_b(i)) - signed('0' & bi_a(i));
-         bi_mul(i)    <= bi_sub(i) * ('0' & signed(bi_frac));
+         bi_mul(i)    <= mulFrac(bi_sub(i), bi_frac);
          bi_add(i)    <= bi_mul(i) + 16;
          bi_shift(i)  <= resize(bi_add(i)(14 downto 5), 9);
          bi_result(i) <= resize(unsigned(bi_shift(i)) + bi_a(i), 8); 

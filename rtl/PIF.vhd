@@ -4,8 +4,13 @@ use IEEE.numeric_std.all;
 use STD.textio.all;
 
 library mem;
+use work.pFunctions.all;
 
 entity pif is
+   generic
+   (
+      CYCLES1S             : integer := 62499999 -- clk1x cycles per second - 1
+   );
    port 
    (
       clk1x                : in  std_logic;
@@ -652,7 +657,7 @@ begin
                   
                when EVALREAD =>
                   state   <= CHECKDONE;
-                  slowcnt <= 13600;
+                  slowcnt <= scaleClk1x(13600, CYCLES1S);
                   if (ram_q_b(1) = '1') then -- CIC-NUS-6105 challenge/response
                      if (CICTYPE = CIC_TYPE_6105 or CICTYPE = CIC_TYPE_7105) then
                         state      <= CIC_FIRST1;
@@ -772,7 +777,7 @@ begin
                   state <= EXTCOMM_EVALCOMMAND;
                 
                when EXTCOMM_EVALCOMMAND =>
-                  slowcnt <= 1420;
+                  slowcnt <= scaleClk1x(1420, CYCLES1S);
                   if (EXT_index = 63 or ram_q_b = x"FE") then
                      state     <= CHECKDONE;
                      EXT_index <= (others => '0');
@@ -1175,7 +1180,7 @@ begin
                   state         <= EXTCOMM_FETCHNEXT;
                   EXT_channel   <= EXT_channel + 1;
                   EXT_index     <= EXT_index + 1;
-                  slowcnt       <= 1420;
+                  slowcnt       <= scaleClk1x(1420, CYCLES1S);
             
             end case;
             

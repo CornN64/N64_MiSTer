@@ -143,130 +143,162 @@ architecture arch of memorymux is
 
 begin 
 
-   process (mem_address, mem_request, mem_rnw, mem_dataWrite, mem_req64)
+   -- registered, so the address decoding is not part of the path into the bus modules
+   -- mostly hidden by bus_slow, only MI writes and modules that answer late take one clock longer
+   -- bus modules ignore requests while ce is off, so a request is held until ce is on again. Otherwise the CPU would wait forever
+   process (clk1x)
       variable data_rotated : std_logic_vector(31 downto 0);
    begin
+      if rising_edge(clk1x) then
    
-      if (mem_req64 = '1') then
-         data_rotated := byteswap32(mem_dataWrite(63 downto 32));
-      else
-         data_rotated := byteswap32(mem_dataWrite(31 downto 0));
-      end if;
+         if (ce = '1' or mem_request = '1') then
+            if (mem_req64 = '1') then
+               data_rotated := byteswap32(mem_dataWrite(63 downto 32));
+            else
+               data_rotated := byteswap32(mem_dataWrite(31 downto 0));
+            end if;
       
-      -- RDRAM Regs
-      bus_RDR_read       <= '0';
-      bus_RDR_write      <= '0';
-      bus_RDR_addr       <= mem_address(19 downto 2) & "00";
-      bus_RDR_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#03F00000# and mem_address < 16#04000000#) then
-         bus_RDR_read    <= mem_rnw;
-         bus_RDR_write   <= not mem_rnw;
-      end if;        
+            -- RDRAM Regs
+            bus_RDR_read       <= '0';
+            bus_RDR_write      <= '0';
+            bus_RDR_addr       <= mem_address(19 downto 2) & "00";
+            bus_RDR_dataWrite  <= data_rotated;
+            if (mem_request = '1' and mem_address >= 16#03F00000# and mem_address < 16#04000000#) then
+               bus_RDR_read    <= mem_rnw;
+               bus_RDR_write   <= not mem_rnw;
+            end if;        
       
-      -- rsp
-      bus_RSP_read       <= '0';
-      bus_RSP_write      <= '0';
-      bus_RSP_addr       <= mem_address(19 downto 2) & "00";
-      bus_RSP_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04000000# and mem_address < 16#04100000#) then
-         bus_RSP_read    <= mem_rnw;
-         bus_RSP_write   <= not mem_rnw;
-      end if;    
+            -- rsp
+            bus_RSP_read       <= '0';
+            bus_RSP_write      <= '0';
+            bus_RSP_addr       <= mem_address(19 downto 2) & "00";
+            bus_RSP_dataWrite  <= data_rotated;
+            if (mem_request = '1' and mem_address >= 16#04000000# and mem_address < 16#04100000#) then
+               bus_RSP_read    <= mem_rnw;
+               bus_RSP_write   <= not mem_rnw;
+            end if;    
 
-      -- RDP
-      bus_RDP_read       <= '0';
-      bus_RDP_write      <= '0';
-      bus_RDP_addr       <= mem_address(19 downto 2) & "00";
-      bus_RDP_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04100000# and mem_address < 16#04200000#) then
-         bus_RDP_read    <= mem_rnw;
-         bus_RDP_write   <= not mem_rnw;
-      end if;        
+            -- RDP
+            bus_RDP_read       <= '0';
+            bus_RDP_write      <= '0';
+            bus_RDP_addr       <= mem_address(19 downto 2) & "00";
+            bus_RDP_dataWrite  <= data_rotated;
+            if (mem_request = '1' and mem_address >= 16#04100000# and mem_address < 16#04200000#) then
+               bus_RDP_read    <= mem_rnw;
+               bus_RDP_write   <= not mem_rnw;
+            end if;        
             
-      -- MI
-      bus_MI_read       <= '0';
-      bus_MI_write      <= '0';
-      bus_MI_addr       <= mem_address(19 downto 2) & "00";
-      bus_MI_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04300000# and mem_address < 16#04400000#) then
-         bus_MI_read    <= mem_rnw;
-         bus_MI_write   <= not mem_rnw;
-      end if;        
+            -- MI
+            bus_MI_read       <= '0';
+            bus_MI_write      <= '0';
+            bus_MI_addr       <= mem_address(19 downto 2) & "00";
+            bus_MI_dataWrite  <= data_rotated;
+            if (mem_request = '1' and mem_address >= 16#04300000# and mem_address < 16#04400000#) then
+               bus_MI_read    <= mem_rnw;
+               bus_MI_write   <= not mem_rnw;
+            end if;        
       
-      -- VI
-      bus_VI_read       <= '0';
-      bus_VI_write      <= '0';
-      bus_VI_addr       <= mem_address(19 downto 2) & "00";
-      bus_VI_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04400000# and mem_address < 16#04500000#) then
-         bus_VI_read    <= mem_rnw;
-         bus_VI_write   <= not mem_rnw;
-      end if;            
+            -- VI
+            bus_VI_read       <= '0';
+            bus_VI_write      <= '0';
+            bus_VI_addr       <= mem_address(19 downto 2) & "00";
+            bus_VI_dataWrite  <= data_rotated;
+            if (mem_request = '1' and mem_address >= 16#04400000# and mem_address < 16#04500000#) then
+               bus_VI_read    <= mem_rnw;
+               bus_VI_write   <= not mem_rnw;
+            end if;            
       
-      -- AI
-      bus_AI_read       <= '0';
-      bus_AI_write      <= '0';
-      bus_AI_addr       <= mem_address(19 downto 2) & "00";
-      bus_AI_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04500000# and mem_address < 16#04600000#) then
-         bus_AI_read    <= mem_rnw;
-         bus_AI_write   <= not mem_rnw;
-      end if;      
+            -- AI
+            bus_AI_read       <= '0';
+            bus_AI_write      <= '0';
+            bus_AI_addr       <= mem_address(19 downto 2) & "00";
+            bus_AI_dataWrite  <= data_rotated;
+            if (mem_request = '1' and mem_address >= 16#04500000# and mem_address < 16#04600000#) then
+               bus_AI_read    <= mem_rnw;
+               bus_AI_write   <= not mem_rnw;
+            end if;      
       
-      -- PI registers
-      bus_PIreg_read       <= '0';
-      bus_PIreg_write      <= '0';
-      bus_PIreg_addr       <= mem_address(19 downto 2) & "00";
-      bus_PIreg_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04600000# and mem_address < 16#04700000#) then
-         bus_PIreg_read    <= mem_rnw;
-         bus_PIreg_write   <= not mem_rnw;
-      end if;
+            -- PI registers
+            bus_PIreg_read       <= '0';
+            bus_PIreg_write      <= '0';
+            bus_PIreg_addr       <= mem_address(19 downto 2) & "00";
+            bus_PIreg_dataWrite  <= data_rotated;
+            if (mem_request = '1' and mem_address >= 16#04600000# and mem_address < 16#04700000#) then
+               bus_PIreg_read    <= mem_rnw;
+               bus_PIreg_write   <= not mem_rnw;
+            end if;
       
-      -- RI
-      bus_RI_read       <= '0';
-      bus_RI_write      <= '0';
-      bus_RI_addr       <= mem_address(19 downto 2) & "00";
-      bus_RI_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04700000# and mem_address < 16#04800000#) then
-         bus_RI_read    <= mem_rnw;
-         bus_RI_write   <= not mem_rnw;
-      end if;       
+            -- RI
+            bus_RI_read       <= '0';
+            bus_RI_write      <= '0';
+            bus_RI_addr       <= mem_address(19 downto 2) & "00";
+            bus_RI_dataWrite  <= data_rotated;
+            if (mem_request = '1' and mem_address >= 16#04700000# and mem_address < 16#04800000#) then
+               bus_RI_read    <= mem_rnw;
+               bus_RI_write   <= not mem_rnw;
+            end if;       
       
-      -- SI
-      bus_SI_read       <= '0';
-      bus_SI_write      <= '0';
-      bus_SI_addr       <= mem_address(19 downto 2) & "00";
-      bus_SI_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04800000# and mem_address < 16#04900000#) then
-         bus_SI_read    <= mem_rnw;
-         bus_SI_write   <= not mem_rnw;
-      end if; 
+            -- SI
+            bus_SI_read       <= '0';
+            bus_SI_write      <= '0';
+            bus_SI_addr       <= mem_address(19 downto 2) & "00";
+            bus_SI_dataWrite  <= data_rotated;
+            if (mem_request = '1' and mem_address >= 16#04800000# and mem_address < 16#04900000#) then
+               bus_SI_read    <= mem_rnw;
+               bus_SI_write   <= not mem_rnw;
+            end if; 
       
-      -- PI cart
-      bus_PIcart_read       <= '0';
-      bus_PIcart_write      <= '0';
-      bus_PIcart_addr       <= mem_address;
-      bus_PIcart_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#05000000# and mem_address < 16#1FC00000#) then
-         bus_PIcart_read    <= mem_rnw;
-         bus_PIcart_write   <= not mem_rnw;
-      end if;
-      if (mem_request = '1' and mem_address >= 16#1FD00000# and mem_address <= 16#7FFFFFFF#) then
-         bus_PIcart_read    <= mem_rnw;
-         bus_PIcart_write   <= not mem_rnw;
-      end if;
+            -- PI cart
+            bus_PIcart_read       <= '0';
+            bus_PIcart_write      <= '0';
+            bus_PIcart_addr       <= mem_address;
+            bus_PIcart_dataWrite  <= data_rotated;
+            if (mem_request = '1' and mem_address >= 16#05000000# and mem_address < 16#1FC00000#) then
+               bus_PIcart_read    <= mem_rnw;
+               bus_PIcart_write   <= not mem_rnw;
+            end if;
+            if (mem_request = '1' and mem_address >= 16#1FD00000# and mem_address <= 16#7FFFFFFF#) then
+               bus_PIcart_read    <= mem_rnw;
+               bus_PIcart_write   <= not mem_rnw;
+            end if;
       
-      -- PIF
-      bus_PIF_read       <= '0';
-      bus_PIF_write      <= '0';
-      bus_PIF_addr       <= mem_address(10 downto 2) & "00";
-      bus_PIF_dataWrite  <= byteswap32(data_rotated);
-      if (mem_request = '1' and mem_address >= 16#1FC00000# and mem_address < 16#1FC00800#) then
-         bus_PIF_read    <= mem_rnw;
-         bus_PIF_write   <= not mem_rnw;
-      end if;
+            -- PIF
+            bus_PIF_read       <= '0';
+            bus_PIF_write      <= '0';
+            bus_PIF_addr       <= mem_address(10 downto 2) & "00";
+            bus_PIF_dataWrite  <= byteswap32(data_rotated);
+            if (mem_request = '1' and mem_address >= 16#1FC00000# and mem_address < 16#1FC00800#) then
+               bus_PIF_read    <= mem_rnw;
+               bus_PIF_write   <= not mem_rnw;
+            end if;
+         end if;
+         
+         if (reset = '1') then
+            bus_AI_read      <= '0';
+            bus_AI_write     <= '0';
+            bus_MI_read      <= '0';
+            bus_MI_write     <= '0';
+            bus_PIF_read     <= '0';
+            bus_PIF_write    <= '0';
+            bus_PIcart_read  <= '0';
+            bus_PIcart_write <= '0';
+            bus_PIreg_read   <= '0';
+            bus_PIreg_write  <= '0';
+            bus_RDP_read     <= '0';
+            bus_RDP_write    <= '0';
+            bus_RDR_read     <= '0';
+            bus_RDR_write    <= '0';
+            bus_RI_read      <= '0';
+            bus_RI_write     <= '0';
+            bus_RSP_read     <= '0';
+            bus_RSP_write    <= '0';
+            bus_SI_read      <= '0';
+            bus_SI_write     <= '0';
+            bus_VI_read      <= '0';
+            bus_VI_write     <= '0';
+         end if;
 
+      end if;
    end process;
 
    dataFromBusses <= bus_RDR_dataRead or bus_RSP_dataRead or bus_RDP_dataRead or bus_MI_dataRead or bus_VI_dataRead or bus_AI_dataRead or bus_PIreg_dataRead or bus_RI_dataRead or 

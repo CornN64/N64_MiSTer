@@ -16,8 +16,12 @@ entity cpu_TLB_instr is
       TLB_Req              : in  std_logic;
       TLB_ss_load          : in  std_logic;
       TLB_AddrIn           : in  unsigned(63 downto 0);
+      TLB_AddrIn1          : in  unsigned(63 downto 0);
+      TLB_AddrIn2          : in  unsigned(63 downto 0);
+      TLB_AddrSelect       : in  std_logic;
       TLB_useCache         : out std_logic := '0';           
-      TLB_Stall            : out std_logic := '0';
+      TLB_Miss1            : out std_logic;
+      TLB_Miss2            : out std_logic;
       TLB_UnStall          : out std_logic := '0';
       TLB_AddrOutFound     : out unsigned(31 downto 0) := (others => '0');
       TLB_AddrOutLookup    : out unsigned(31 downto 0) := (others => '0');
@@ -57,7 +61,10 @@ architecture arch of cpu_TLB_instr is
    signal mini_cached   : std_logic := '0';
    signal mini_random   : std_logic := '0';
    
+   signal mini_hit1     : std_logic;
+   signal mini_hit2     : std_logic;
    signal mini_hit      : std_logic;
+   signal TLB_Stall     : std_logic;
    
    signal random_check     : std_logic;
    signal random_counter   : unsigned(5 downto 0) := (others => '0'); 
@@ -65,7 +72,13 @@ architecture arch of cpu_TLB_instr is
 
 begin 
 
-   mini_hit <= '1' when (mini_valid = '1' and TLB_AddrIn(39 downto 12) = mini_virtual(39 downto 12) and TLB_AddrIn(63 downto 62) = mini_region) else '0';
+   -- both possible fetch addresses are checked in parallel, because TLB_AddrSelect arrives late. TLB_AddrIn is the selected address
+   mini_hit1 <= '1' when (mini_valid = '1' and TLB_AddrIn1(39 downto 12) = mini_virtual(39 downto 12) and TLB_AddrIn1(63 downto 62) = mini_region) else '0';
+   mini_hit2 <= '1' when (mini_valid = '1' and TLB_AddrIn2(39 downto 12) = mini_virtual(39 downto 12) and TLB_AddrIn2(63 downto 62) = mini_region) else '0';
+   mini_hit  <= mini_hit2 when (TLB_AddrSelect = '1') else mini_hit1;
+   
+   TLB_Miss1 <= random_check or not mini_hit1;
+   TLB_Miss2 <= random_check or not mini_hit2;
 
    TLB_Stall <= TLB_Req when (random_check = '1' or mini_hit = '0') else '0';
    

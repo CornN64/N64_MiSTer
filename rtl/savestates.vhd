@@ -161,6 +161,10 @@ architecture arch of savestates is
 
    signal softreset_wait      : unsigned(25 downto 0) := (others => '0');
 
+   signal SS_DataWrite_93_1   : std_logic_vector(63 downto 0) := (others => '0');
+   signal SS_Adr_93_1         : unsigned(11 downto 0) := (others => '0');
+   signal SS_wren_93_1        : std_logic_vector(SAVETYPESCOUNT - 1 downto 0) := (others => '0');
+
 begin 
 
    saving_savestate <= '0';
@@ -175,9 +179,13 @@ begin
       if rising_edge(clk93) then
          reset_out_93    <= reset_intern or reset_internCPU;
          ss_reset_93     <= ss_reset_1x or ss_reset_1xCPU;
-         SS_DataWrite_93 <= SS_DataWrite;
-         SS_Adr_93       <= SS_Adr;      
-         SS_wren_93      <= SS_wren;  
+         -- two stages, as registers for loading are spread over the whole CPU
+         SS_DataWrite_93_1 <= SS_DataWrite;
+         SS_Adr_93_1       <= SS_Adr;      
+         SS_wren_93_1      <= SS_wren;  
+         SS_DataWrite_93   <= SS_DataWrite_93_1;
+         SS_Adr_93         <= SS_Adr_93_1;      
+         SS_wren_93        <= SS_wren_93_1;  
          cpu_PRENMI      <= cpu_PRENMI_1x;
       end if;
    end process;

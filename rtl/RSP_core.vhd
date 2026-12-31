@@ -199,6 +199,17 @@ architecture arch of RSP_core is
    signal decodeVectorValue1           : t_vec_data;
    signal decodeVectorValue2           : t_vec_data;
    signal decodeSUVectorValue          : t_vec_data;
+   -- operands for the multipliers: sign extension, shift for fractional calculation and rounding(multiply by 1) already applied
+   type t_vec_mul1 is array(0 to 7) of signed(16 downto 0);
+   type t_vec_mul2 is array(0 to 7) of signed(17 downto 0);
+   signal decodeVectorMul1             : t_vec_mul1 := (others => (others => '0'));
+   signal decodeVectorMul2             : t_vec_mul2 := (others => (others => '0'));
+   signal decodeVectorFunct            : unsigned(5 downto 0) := (others => '0');
+   -- decoded multiplication type, same information as decodeVectorCalcType
+   signal decodeVectorMulAcc           : std_logic := '0';
+   signal decodeVectorMulHigh          : std_logic := '0';
+   signal decodeVectorMulLow           : std_logic := '0';
+   signal decodeVectorDivSingle        : std_logic := '0';
    signal decodeVectorValueDiv         : std_logic_vector(15 downto 0) := (others => '0');
    signal decodeVectorAddrWrap         : std_logic := '0';
    signal decodeVectorAddrWrap8        : std_logic := '0';
@@ -794,15 +805,20 @@ begin
    
    process (clk1x)
       variable decVectorUpdate : std_logic := '0';
+      variable decVectorFunctSel : unsigned(5 downto 0) := (others => '0');
+      variable decVectorValue2   : t_vec_data;
+      variable decVectorSignBit2 : std_logic;
       variable decVectorSelect : unsigned(3 downto 0);
    begin
       if (rising_edge(clk1x)) then
       
          error_instr     <= '0';
          decVectorUpdate := '0';
-         decVectorSelect := decVectorElement;
+         decVectorSelect   := decVectorElement;
+         decVectorFunctSel := decVectorFunct;
          if (stall2 = '1') then
-            decVectorSelect := decodeVectorElement;
+            decVectorSelect   := decodeVectorElement;
+            decVectorFunctSel := decodeVectorFunct;
          end if;
          
          if (stall3 = '0') then
@@ -1410,6 +1426,20 @@ begin
                   
                      decodeVectorNew            <= '1';
                      decodeVectorNext           <= '1';
+                     decodeVectorFunct          <= decVectorFunct;
+                     
+                     decodeVectorMulAcc  <= '0'; 
+                     decodeVectorMulHigh <= '0'; 
+                     decodeVectorMulLow  <= '0'; 
+                     case (to_integer(decVectorFunct)) is
+                        when 16#02# | 16#08# | 16#09# | 16#0A# | 16#0C# | 16#0D# | 16#0E# | 16#0F# => decodeVectorMulAcc <= '1'; -- VRNDP, VMACF, VMACU, VRNDN, VMADL, VMADM, VMADN, VMADH
+                        when others => null;
+                     end case;
+                     case (to_integer(decVectorFunct)) is
+                        when 16#03# | 16#07# | 16#0F# => decodeVectorMulHigh <= '1'; -- VMULQ, VMUDH, VMADH
+                        when 16#04# | 16#0C#          => decodeVectorMulLow  <= '1'; -- VMUDL, VMADL
+                        when others => null;
+                     end case;
                      
                      case (to_integer(decVectorFunct)) is
 
@@ -1644,48 +1674,73 @@ begin
                
                   when x"0" | x"1" => -- 0,1,2,3,4,5,6,7
                      for i in 0 to 15 loop
-                        decodeVectorValue2(i) <= vec_data_b_2(i);
+                        decVectorValue2(i) := vec_data_b_2(i);
                      end loop;
                      
                   when x"2" => -- 0,0,2,2,4,4,6,6
                      for i in 0 to 15 loop
-                        decodeVectorValue2(i) <= vec_data_b_2(to_integer(to_unsigned(i, 4) and "1101") + 0);
+                        decVectorValue2(i) := vec_data_b_2(to_integer(to_unsigned(i, 4) and "1101") + 0);
                      end loop;
                   
                   when x"3" => -- 1,1,3,3,5,5,7,7
                      for i in 0 to 15 loop
-                        decodeVectorValue2(i) <= vec_data_b_2(to_integer(to_unsigned(i, 4) and "1101") + 2);
+                        decVectorValue2(i) := vec_data_b_2(to_integer(to_unsigned(i, 4) and "1101") + 2);
                      end loop;
                   
                   when x"4" => -- 0,0,0,0,4,4,4,4
                      for i in 0 to 15 loop
-                        decodeVectorValue2(i) <= vec_data_b_2(to_integer(to_unsigned(i, 4) and "1001") + 0);
+                        decVectorValue2(i) := vec_data_b_2(to_integer(to_unsigned(i, 4) and "1001") + 0);
                      end loop;
                   
                   when x"5" => -- 1,1,1,1,5,5,5,5
                      for i in 0 to 15 loop
-                        decodeVectorValue2(i) <= vec_data_b_2(to_integer(to_unsigned(i, 4) and "1001") + 2);
+                        decVectorValue2(i) := vec_data_b_2(to_integer(to_unsigned(i, 4) and "1001") + 2);
                      end loop;
                   
                   when x"6" => -- 2,2,2,2,6,6,6,6
                      for i in 0 to 15 loop
-                        decodeVectorValue2(i) <= vec_data_b_2(to_integer(to_unsigned(i, 4) and "1001") + 4);
+                        decVectorValue2(i) := vec_data_b_2(to_integer(to_unsigned(i, 4) and "1001") + 4);
                      end loop;
                   
                   when x"7" => -- 3,3,3,3,7,7,7,7
                      for i in 0 to 15 loop
-                        decodeVectorValue2(i) <= vec_data_b_2(to_integer(to_unsigned(i, 4) and "1001") + 6);
+                        decVectorValue2(i) := vec_data_b_2(to_integer(to_unsigned(i, 4) and "1001") + 6);
                      end loop;                  
                   
                   when x"8" | x"9" | x"A" | x"B" | x"C" | x"D" | x"E" | x"F" => -- single line for all units  
                      for i in 0 to 7 loop
-                        decodeVectorValue2((i * 2) + 0) <= vec_data_b_2(to_integer(decVectorSelect(2 downto 0)) * 2 + 0);
-                        decodeVectorValue2((i * 2) + 1) <= vec_data_b_2(to_integer(decVectorSelect(2 downto 0)) * 2 + 1);
+                        decVectorValue2((i * 2) + 0) := vec_data_b_2(to_integer(decVectorSelect(2 downto 0)) * 2 + 0);
+                        decVectorValue2((i * 2) + 1) := vec_data_b_2(to_integer(decVectorSelect(2 downto 0)) * 2 + 1);
                      end loop;
                
                   when others => null;
                
                end case;
+               
+               for i in 0 to 15 loop
+                  decodeVectorValue2(i) <= decVectorValue2(i);
+               end loop;
+               
+               -- only the lower 3 bits of the function are different for the multiplications, value is unused for all other functions
+               for i in 0 to 7 loop
+                  decodeVectorMul1(i) <= ((decVectorFunctSel(0) or (not decVectorFunctSel(2))) and vec_data_b_1(i * 2 + 1)(7)) & signed(vec_data_b_1(i * 2 + 1)) & signed(vec_data_b_1(i * 2));
+                  if (decVectorFunctSel(2 downto 0) = "010") then -- VRNDP, VRNDN
+                     decodeVectorMul1(i) <= 17x"00001";
+                  end if;
+                  
+                  decVectorSignBit2 := (decVectorFunctSel(1) or (not decVectorFunctSel(2))) and decVectorValue2(i * 2 + 1)(7);
+                  if (decVectorFunctSel(2 downto 1) = "00") then -- VMULF, VMULU, VMACF, VMACU
+                     decodeVectorMul2(i) <= decVectorSignBit2 & signed(decVectorValue2(i * 2 + 1)) & signed(decVectorValue2(i * 2)) & '0';
+                  else
+                     decodeVectorMul2(i) <= decVectorSignBit2 & decVectorSignBit2 & signed(decVectorValue2(i * 2 + 1)) & signed(decVectorValue2(i * 2));
+                  end if;
+               end loop;
+               
+               -- VRCP, VSRQ
+               decodeVectorDivSingle <= '0';
+               if (decVectorFunctSel(1 downto 0) = "00") then
+                  decodeVectorDivSingle <= '1';
+               end if;
                
             end if;
 
@@ -2421,6 +2476,11 @@ begin
          CalcSign2             => decodeVectorSign2,
          VectorValue1          => decodeVectorValue1((i * 2) + 1) & decodeVectorValue1(i * 2),
          VectorValue2          => decodeVectorValue2((i * 2) + 1) & decodeVectorValue2(i * 2),
+         MulAcc                => decodeVectorMulAcc,
+         MulHigh               => decodeVectorMulHigh,
+         MulLow                => decodeVectorMulLow,
+         MulValue1             => decodeVectorMul1(i),
+         MulValue2             => decodeVectorMul2(i),
          element               => decodeVectorElement,
          destElement           => decodeVectorDestEle,
          rdBit0                => decodeVS(0),
@@ -2464,6 +2524,7 @@ begin
                      
       CalcNew         => exeVectorStartCalc,
       CalcType        => decodeVectorCalcType,
+      CalcSingle      => decodeVectorDivSingle,
       CalcValue       => decodeVectorValueDiv,
                      
       writebackEna    => executeDivSqrtWritebackEna,

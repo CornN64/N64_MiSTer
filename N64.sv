@@ -203,6 +203,8 @@ assign FB_FORCE_BLANK = 0;
 
 ///////////////////////  CLOCK/RESET  ///////////////////////////////////
 
+localparam CLK1X_HZ = 93750000; // must match the PLL setting of clk_1x
+
 wire clk_1x;
 wire clk_93;
 wire clk_2x;
@@ -778,15 +780,28 @@ wire video_ce;
 assign DDRAM_CLK = clk_2x;
 //assign DDRAM_CLK = clk_1x;
 
+// read data is distributed to memories all over the device, so register it first
+reg [63:0] ddram_dout_1;
+reg        ddram_ready_1 = 0;
+always @(posedge clk_2x) begin
+   ddram_dout_1  <= DDRAM_DOUT;
+   ddram_ready_1 <= DDRAM_DOUT_READY;
+end
+
 n64top 
 #(
-   .use2Xclock(1'b1)
+   .use2Xclock(1'b1),
+   // must match the PLL settings
+   .CYCLES1S(CLK1X_HZ - 1),   // clk_1x in Hz - 1
+   .COUNTHACK_ON(1'b0),       // set to 1 when the CPU clock (clk93) is faster than 93.75 MHz
+   .COUNTHACK_CLK1(3),        // CLK1/CLK2 = 93.75 MHz / clk_93 = 93.75 / 125
+   .COUNTHACK_CLK2(4)
 )
 n64top
 (
    .clk1x(clk_1x),          
-   .clk93(clk_93),          
-   //.clk93(clk_1x),          
+   .clk93(clk_1x),            // CPU on clk_1x: 93.75 MHz is the original speed and there is no clock crossing to clk1x
+   //.clk93(clk_93),          // CPU on its own clock, requires COUNTHACK_ON(1'b1)
    .clk2x(clk_2x),          
    //.clk2x(clk_1x),          
    .clkvid(clk_vid),
@@ -851,8 +866,8 @@ n64top
    .ddr3_BUSY         (DDRAM_BUSY      ),
    .ddr3_BURSTCNT     (DDRAM_BURSTCNT  ),
    .ddr3_ADDR         (DDRAM_ADDR      ),
-   .ddr3_DOUT         (DDRAM_DOUT      ),
-   .ddr3_DOUT_READY   (DDRAM_DOUT_READY),
+   .ddr3_DOUT         (ddram_dout_1    ),
+   .ddr3_DOUT_READY   (ddram_ready_1   ),
    .ddr3_RD           (DDRAM_RD        ),
    .ddr3_DIN          (DDRAM_DIN       ),
    .ddr3_BE           (DDRAM_BE        ),
@@ -1056,10 +1071,10 @@ always @(posedge clk_1x) begin
 	end
 end
 
-N64_SNAC N64_SNAC_inst
+N64_SNAC #(.CLK1X_HZ(CLK1X_HZ)) N64_SNAC_inst
 (
 	.reset(reset_or),
-	.clk_1x(clk_1x) ,	// input clk1x 62.5mhz
+	.clk_1x(clk_1x) ,	// input clk1x
 	.output1(dataOut) ,
 	.input1(dataIn),
 	.start(command_start),

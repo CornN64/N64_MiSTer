@@ -115,6 +115,7 @@ architecture arch of RDP_raster is
    type tpolyState is 
    (  
       POLYIDLE, 
+      EVALPREPARE,
       EVALLINE,
       REQUESTFB,
       WAITREADRAM,
@@ -196,6 +197,9 @@ architecture arch of RDP_raster is
    
    signal xfrac         : signed(8 downto 0);
    
+   type t_xfracmul is array(0 to 7) of signed(31 downto 0);
+   signal xfracmul      : t_xfracmul := (others => (others => '0')); -- R,G,B,A,S,T,W,Z
+   
    signal lineFrac_R    : signed(31 downto 0);
    signal lineFrac_G    : signed(31 downto 0);
    signal lineFrac_B    : signed(31 downto 0);
@@ -221,6 +225,15 @@ architecture arch of RDP_raster is
    signal xright_cross  : unsigned(13 downto 0) := (others => '0');
    signal xleft_cross   : unsigned(13 downto 0) := (others => '0');   
    signal curcross      : std_logic := '0';
+   
+   -- registered edge evaluation, valid for ycur
+   signal ycur_next     : signed(13 downto 0) := (others => '0');
+   signal eval_unscrx   : signed(12 downto 0) := (others => '0');
+   signal eval_xrsc     : unsigned(14 downto 0) := (others => '0');
+   signal eval_xlsc     : unsigned(14 downto 0) := (others => '0');
+   signal eval_over     : std_logic := '0';
+   signal eval_under    : std_logic := '0';
+   signal eval_cross    : std_logic := '0';
    signal invaly        : std_logic := '0'; 
    signal calcFBAddr    : unsigned(25 downto 0);   
    signal calcZAddr     : unsigned(25 downto 0);   
@@ -256,7 +269,9 @@ architecture arch of RDP_raster is
    type tlineState is 
    (  
       LINEIDLE, 
+      PREPARELINE0,
       PREPARELINE,
+      PREPARELINE2,
       DRAWLINE,
       DRAWLINESTEP2,
       STALLDRAW,
@@ -278,7 +293,16 @@ architecture arch of RDP_raster is
    signal line_offsetPxZ   : unsigned(1 downto 0) := (others => '0');
    signal line_stepsize    : integer range 1 to 4 := 1;
    
+   signal load_tile        : tsettings_tile := SETTINGSTILEINIT;
    signal xDiff            : signed(11 downto 0);
+   signal xDiffmul         : t_xfracmul; -- R,G,B,A,S,T,W,Z
+   
+   -- the lower 5 bits of the slopes are always zero, so one DSP block with internal registers is enough
+   type t_xDiff_slope is array(0 to 7) of signed(26 downto 0);
+   type t_xDiff_mul   is array(0 to 7) of signed(38 downto 0);
+   signal xDiff_1          : signed(11 downto 0) := (others => '0');
+   signal xDiff_slope      : t_xDiff_slope := (others => (others => '0'));
+   signal xDiff_mulreg     : t_xDiff_mul := (others => (others => '0'));
    
    type tlineCVGInfo is record
       majorx      : t_majorminor;
@@ -290,7 +314,9 @@ architecture arch of RDP_raster is
    type tcvg is array(0 to 3) of unsigned(3 downto 0);
    signal leftMasked       : tcvg;
    signal rightMasked      : tcvg;
-   signal cvg              : tcvg;
+   signal cvg_next         : tcvg;
+   signal cvg              : tcvg := (others => (others => '0'));
+   signal line_posX_next   : unsigned(11 downto 0) := (others => '0');
    signal maskx            : unsigned(3 downto 0);
    signal masky            : unsigned(3 downto 0);
    signal offx             : unsigned(1 downto 0);
@@ -435,14 +461,14 @@ begin
    
    xfrac <= '0' & xright(15 downto 8) when (settings_otherModes.cycleType /= "10") else (others => '0');
    
-   lineFrac_R <= (poly_Color_R(31 downto 9)   & 9x"0") + offset_R - resize(xfrac * mul_R,32);
-   lineFrac_G <= (poly_Color_G(31 downto 9)   & 9x"0") + offset_G - resize(xfrac * mul_G,32);
-   lineFrac_B <= (poly_Color_B(31 downto 9)   & 9x"0") + offset_B - resize(xfrac * mul_B,32);
-   lineFrac_A <= (poly_Color_A(31 downto 9)   & 9x"0") + offset_A - resize(xfrac * mul_A,32);
-   lineFrac_S <= (poly_Texture_S(31 downto 9) & 9x"0") + offset_S - resize(xfrac * mul_S,32);
-   lineFrac_T <= (poly_Texture_T(31 downto 9) & 9x"0") + offset_T - resize(xfrac * mul_T,32);
-   lineFrac_W <= (poly_Texture_W(31 downto 9) & 9x"0") + offset_W - resize(xfrac * mul_W,32);
-   lineFrac_Z <= (poly_Z(31 downto 9)         & 9x"0") + offset_Z - resize(xfrac * mul_Z,32);
+   lineFrac_R <= (poly_Color_R(31 downto 9)   & 9x"0") + offset_R - xfracmul(0);
+   lineFrac_G <= (poly_Color_G(31 downto 9)   & 9x"0") + offset_G - xfracmul(1);
+   lineFrac_B <= (poly_Color_B(31 downto 9)   & 9x"0") + offset_B - xfracmul(2);
+   lineFrac_A <= (poly_Color_A(31 downto 9)   & 9x"0") + offset_A - xfracmul(3);
+   lineFrac_S <= (poly_Texture_S(31 downto 9) & 9x"0") + offset_S - xfracmul(4);
+   lineFrac_T <= (poly_Texture_T(31 downto 9) & 9x"0") + offset_T - xfracmul(5);
+   lineFrac_W <= (poly_Texture_W(31 downto 9) & 9x"0") + offset_W - xfracmul(6);
+   lineFrac_Z <= (poly_Z(31 downto 9)         & 9x"0") + offset_Z - xfracmul(7);
 
    -- comb calculation
    xright_inc     <= settings_poly.DXHDy(29 downto 3) & '0';
@@ -498,10 +524,11 @@ begin
    
    invaly         <= '1' when (ycur < yhlimit) else
                      '1' when (ycur >= yllimit) else
-                     '1' when (loading_mode = '0' and curcross = '1') else
+                     '1' when (loading_mode = '0' and eval_cross = '1') else
                      '0';
                      
    scissorNow     <= '0' when (settings_scissor.ScissorField = '0') else
+                     '0' when (loading_mode = '1') else -- texture loads are not scissored, lines would be skipped while a load is still running
                      '0' when (settings_scissor.ScissorOdd /= ycur(2)) else
                      '1';
                    
@@ -565,7 +592,7 @@ begin
             
                when POLYIDLE =>
                   if (poly_start = '1') then
-                     polystate <= EVALLINE;
+                     polystate <= EVALPREPARE;
                      
                      xright         <= settings_poly.XH(31 downto 1) & '0';
                      if (settings_poly.YH(13 downto 2) & "00" = settings_poly.YM) then
@@ -576,6 +603,7 @@ begin
                         xleft       <= settings_poly.XM(31 downto 1) & '0';
                      end if;
                      ycur           <= settings_poly.YH(13 downto 2) & "00";
+                     ycur_next      <= settings_poly.YH(13 downto 2) & "00";
                      ldflag         <= (others => do_offset);
                      yllimit        <= yLLimitMux;
                      if (settings_poly.YL(13 downto 2) > yLLimitMux(13 downto 2)) then
@@ -620,6 +648,9 @@ begin
                      end if;
                   end if;                  
                
+               when EVALPREPARE =>
+                  polystate <= EVALLINE;
+               
                when EVALLINE =>
                   ycur <= ycur + 1;
                   if (ycur >= ylfar) then
@@ -640,16 +671,16 @@ begin
                         allover        <= '0';
                         allunder       <= '0';
                      else
-                        if (curover_r  = '0' or curover_l  = '0') then allover  <= '0'; end if;
-                        if (curunder_r = '0' or curunder_l = '0') then allunder <= '0'; end if;
+                        if (eval_over  = '0') then allover  <= '0'; end if;
+                        if (eval_under = '0') then allunder <= '0'; end if;
                      end if;
                      
                      if (settings_poly.lft = '1') then
-                        minorx(to_integer(unsigned(ycur(1 downto 0)))) <= xrsc(12 downto 0);
-                        majorx(to_integer(unsigned(ycur(1 downto 0)))) <= xlsc(12 downto 0);  
+                        minorx(to_integer(unsigned(ycur(1 downto 0)))) <= eval_xrsc(12 downto 0);
+                        majorx(to_integer(unsigned(ycur(1 downto 0)))) <= eval_xlsc(12 downto 0);  
                      else
-                        majorx(to_integer(unsigned(ycur(1 downto 0)))) <= xrsc(12 downto 0);
-                        minorx(to_integer(unsigned(ycur(1 downto 0)))) <= xlsc(12 downto 0);
+                        majorx(to_integer(unsigned(ycur(1 downto 0)))) <= eval_xrsc(12 downto 0);
+                        minorx(to_integer(unsigned(ycur(1 downto 0)))) <= eval_xlsc(12 downto 0);
                      end if;
                      
                      invalidLine(to_integer(unsigned(ycur(1 downto 0)))) <= invaly;
@@ -657,16 +688,16 @@ begin
                      
                      if (invaly = '0') then
                         if (settings_poly.lft = '1') then
-                           if (xlsc(14 downto 3) > maxxmx_new) then maxxmx_new := xlsc(14 downto 3); end if;
-                           if (xrsc(14 downto 3) < minxmx_new) then minxmx_new := xrsc(14 downto 3); end if;
+                           if (eval_xlsc(14 downto 3) > maxxmx_new) then maxxmx_new := eval_xlsc(14 downto 3); end if;
+                           if (eval_xrsc(14 downto 3) < minxmx_new) then minxmx_new := eval_xrsc(14 downto 3); end if;
                         else
-                           if (xlsc(14 downto 3) < minxmx_new) then minxmx_new := xlsc(14 downto 3); end if;
-                           if (xrsc(14 downto 3) > maxxmx_new) then maxxmx_new := xrsc(14 downto 3); end if;
+                           if (eval_xlsc(14 downto 3) < minxmx_new) then minxmx_new := eval_xlsc(14 downto 3); end if;
+                           if (eval_xrsc(14 downto 3) > maxxmx_new) then maxxmx_new := eval_xrsc(14 downto 3); end if;
                         end if;
                      end if;
                 
                      if (unsigned(ycur(1 downto 0)) = ldflag) then
-                        unscrx_new := xright(28 downto 16);
+                        unscrx_new := eval_unscrx;
                         lineInfo.Color_R     <= lineFrac_R(31 downto 10) & 10x"0";
                         lineInfo.Color_G     <= lineFrac_G(31 downto 10) & 10x"0";
                         lineInfo.Color_B     <= lineFrac_B(31 downto 10) & 10x"0";
@@ -710,14 +741,6 @@ begin
                      poly_Z         <= poly_Z         + settings_poly.zBuffer_DzDe;
                   end if;
             
-                  xleft  <= xleft + xleft_inc;
-                  xright <= xright + xright_inc;
-                  
-                  if (ycur + 1 = settings_poly.YM) then
-                     secondHalf <= '1';
-                     xleft      <= settings_poly.XL(31 downto 1) & '0';
-                  end if;
-                  
                when REQUESTFB =>
                   if (allinval = '0' and allover = '0' and allunder = '0' and scissorNow = '0') then
                      polystate <= WAITREADRAM;
@@ -756,6 +779,35 @@ begin
             
             end case; -- polystate
             
+            -- xright/xleft/secondHalf/ycur_next are one step ahead of ycur
+            -- the evaluation result is registered, so it can be used together with ycur in EVALLINE
+            if (polystate = EVALPREPARE or polystate = EVALLINE) then
+               eval_unscrx <= xright(28 downto 16);
+               eval_xrsc   <= xrsc;
+               eval_xlsc   <= xlsc;
+               eval_over   <= curover_r  and curover_l;
+               eval_under  <= curunder_r and curunder_l;
+               eval_cross  <= curcross;
+               
+               xfracmul(0) <= resize(xfrac * mul_R, 32);
+               xfracmul(1) <= resize(xfrac * mul_G, 32);
+               xfracmul(2) <= resize(xfrac * mul_B, 32);
+               xfracmul(3) <= resize(xfrac * mul_A, 32);
+               xfracmul(4) <= resize(xfrac * mul_S, 32);
+               xfracmul(5) <= resize(xfrac * mul_T, 32);
+               xfracmul(6) <= resize(xfrac * mul_W, 32);
+               xfracmul(7) <= resize(xfrac * mul_Z, 32);
+               
+               ycur_next <= ycur_next + 1;
+               xleft     <= xleft + xleft_inc;
+               xright    <= xright + xright_inc;
+               
+               if (ycur_next + 1 = settings_poly.YM) then
+                  secondHalf <= '1';
+                  xleft      <= settings_poly.XL(31 downto 1) & '0';
+               end if;
+            end if;
+            
             if (drawLineDone = '1' or loadLineDone = '1') then
                startLine <= '0';
             end if;
@@ -793,7 +845,7 @@ begin
    calcCopySizeFlip <= (line_endX + 1 - line_posX);
    calcCopySize     <= (line_posX + 1 - line_endX);
    
-   -- cvg
+   -- cvg, calculated for the next pixel and registered
    process (all)
       variable fmask       : unsigned(3 downto 0);
       variable minorShift  : unsigned(3 downto 0);
@@ -815,17 +867,17 @@ begin
          leftMasked(i)  <= leftcvg and fmask;
          rightMasked(i) <= rightcvg(3 downto 0) and fmask;
       
-         cvg(i) <= x"0";
+         cvg_next(i) <= x"0";
       
          if (lineCVGInfo.invalidLine(i) = '0') then
          
-            if (line_posX > lineCVGInfo.minorx(i)(12 downto 3) and line_posX < lineCVGInfo.majorx(i)(12 downto 3)) then
-               cvg(i) <= fmask;
-            elsif (line_posX = lineCVGInfo.minorx(i)(12 downto 3) and line_posX = lineCVGInfo.majorx(i)(12 downto 3)) then
-               cvg(i) <= leftMasked(i) and rightMasked(i);   
+            if (line_posX_next > lineCVGInfo.minorx(i)(12 downto 3) and line_posX_next < lineCVGInfo.majorx(i)(12 downto 3)) then
+               cvg_next(i) <= fmask;
+            elsif (line_posX_next = lineCVGInfo.minorx(i)(12 downto 3) and line_posX_next = lineCVGInfo.majorx(i)(12 downto 3)) then
+               cvg_next(i) <= leftMasked(i) and rightMasked(i);   
             elsif (lineCVGInfo.majorx(i)(12 downto 3) > lineCVGInfo.minorx(i)(12 downto 3)) then
-               if (line_posX = lineCVGInfo.minorx(i)(12 downto 3)) then cvg(i) <= leftMasked(i);  end if;
-               if (line_posX = lineCVGInfo.majorx(i)(12 downto 3)) then cvg(i) <= rightMasked(i); end if;
+               if (line_posX_next = lineCVGInfo.minorx(i)(12 downto 3)) then cvg_next(i) <= leftMasked(i);  end if;
+               if (line_posX_next = lineCVGInfo.majorx(i)(12 downto 3)) then cvg_next(i) <= rightMasked(i); end if;
             end if;
             
          end if;
@@ -847,7 +899,6 @@ begin
    -- perspective correction
    pixel_next_S <= pixel_Texture_S + line_DsDx;
    pixel_next_T <= pixel_Texture_T + line_DtDx;
-   pixel_next_W <= pixel_Texture_W + line_DwDx;
    
    iRDP_raster_perspcorr_current : entity work.RDP_raster_perspcorr
    port map 
@@ -905,7 +956,7 @@ begin
                         if (settings_otherModes.cycleType = "11") then
                            linestate <= FILLLINE;
                         else
-                           linestate <= PREPARELINE;
+                           linestate <= PREPARELINE0;
                         end if;
                      end if;
                   end if;
@@ -916,6 +967,12 @@ begin
                         when SIZE_16BIT => line_stepsize <= 4;
                         when others     => error_drawMode <= '1';
                      end case;
+                  end if;
+                  
+                  if (settings_poly.lft = '1' or settings_otherModes.cycleType = "11") then
+                     line_posX_next <= lineInfo.xStart;
+                  else
+                     line_posX_next <= lineInfo.xEnd;
                   end if;
                   
                   lineCVGInfo.majorx      <= majorx;
@@ -986,16 +1043,23 @@ begin
                   pixel_Texture_W <= lineInfo.Texture_W;
                   pixel_Z         <= lineInfo.Z; 
                
-               when PREPARELINE =>
+               when PREPARELINE0 => -- operands are registered for the multiplication
+                  linestate <= PREPARELINE;
+               
+               when PREPARELINE => -- result is registered
+                  linestate <= PREPARELINE2;
+               
+               when PREPARELINE2 =>
                   linestate <= DRAWLINE;
-                  pixel_Color_R   <= pixel_Color_R   + resize(xDiff * line_DrDx,32);  
-                  pixel_Color_G   <= pixel_Color_G   + resize(xDiff * line_DgDx,32);  
-                  pixel_Color_B   <= pixel_Color_B   + resize(xDiff * line_DbDx,32);  
-                  pixel_Color_A   <= pixel_Color_A   + resize(xDiff * line_DaDx,32);  
-                  pixel_Texture_S <= pixel_Texture_S + resize(xDiff * line_DsDx,32);
-                  pixel_Texture_T <= pixel_Texture_T + resize(xDiff * line_DtDx,32);
-                  pixel_Texture_W <= pixel_Texture_W + resize(xDiff * line_DwDx,32);
-                  pixel_Z         <= pixel_Z         + resize(xDiff * line_DzDx,32);        
+                  pixel_Color_R   <= pixel_Color_R   + xDiffmul(0);
+                  pixel_Color_G   <= pixel_Color_G   + xDiffmul(1);
+                  pixel_Color_B   <= pixel_Color_B   + xDiffmul(2);
+                  pixel_Color_A   <= pixel_Color_A   + xDiffmul(3);
+                  pixel_Texture_S <= pixel_Texture_S + xDiffmul(4);
+                  pixel_Texture_T <= pixel_Texture_T + xDiffmul(5);
+                  pixel_Texture_W <= pixel_Texture_W + xDiffmul(6);
+                  pixel_Z         <= pixel_Z         + xDiffmul(7);
+                  pixel_next_W    <= pixel_Texture_W + xDiffmul(6) + line_DwDx;
                
                when DRAWLINE =>
                   if (stall_raster = '1') then
@@ -1092,7 +1156,8 @@ begin
                   pixel_Color_A     <= pixel_Color_A   + line_DaDx;
                   pixel_Texture_S   <= pixel_next_S; --pixel_Texture_S + line_DsDx; -> precalc above
                   pixel_Texture_T   <= pixel_next_T; --pixel_Texture_T + line_DtDx; -> precalc above
-                  pixel_Texture_W   <= pixel_next_W; --pixel_Texture_W + line_DwDx; -> precalc above
+                  pixel_Texture_W   <= pixel_next_W; -- register is always one pixel ahead
+                  pixel_next_W      <= pixel_next_W + line_DwDx;
                   pixel_Z           <= pixel_Z         + line_DzDx;
                   
                   pixel_next_S_Y    <= pixel_Texture_S + (settings_poly.tex_DsDy(31 downto 15) & 15x"0");       
@@ -1167,6 +1232,15 @@ begin
 
             end case; -- linestate
             
+            if (linestate = PREPARELINE2 or linestate = DRAWLINE) then
+               cvg <= cvg_next;
+               if (settings_poly.lft = '1') then
+                  line_posX_next <= line_posX_next + line_stepsize;
+               else
+                  line_posX_next <= line_posX_next - line_stepsize;
+               end if;
+            end if;
+            
             if (cycle2calc = '1') then
                pipeIn_S_next         <= pixel_next_S_Y(31 downto 16);
                pipeIn_T_next         <= pixel_next_T_Y(31 downto 16);
@@ -1179,6 +1253,32 @@ begin
             
          end if;
       end if;
+   end process;
+   
+   -- offset of first pixel in line, 2 clocks
+   process (clk1x)
+   begin
+      if rising_edge(clk1x) then
+         xDiff_1        <= xDiff;
+         xDiff_slope(0) <= line_DrDx(31 downto 5);
+         xDiff_slope(1) <= line_DgDx(31 downto 5);
+         xDiff_slope(2) <= line_DbDx(31 downto 5);
+         xDiff_slope(3) <= line_DaDx(31 downto 5);
+         xDiff_slope(4) <= line_DsDx(31 downto 5);
+         xDiff_slope(5) <= line_DtDx(31 downto 5);
+         xDiff_slope(6) <= line_DwDx(31 downto 5);
+         xDiff_slope(7) <= line_DzDx(31 downto 5);
+         for i in 0 to 7 loop
+            xDiff_mulreg(i) <= xDiff_1 * xDiff_slope(i);
+         end loop;
+      end if;
+   end process;
+   
+   process (all)
+   begin
+      for i in 0 to 7 loop
+         xDiffmul(i) <= xDiff_mulreg(i)(26 downto 0) & "00000";
+      end loop;
    end process;
    
    -- loading
@@ -1196,22 +1296,22 @@ begin
    memAdvance  <= 2 when (settings_textureImage.tex_size = SIZE_16BIT and settings_loadtype = LOADTYPE_TLUT) else
                   8;
                   
-   load_S_sub  <= loadTexture_S(31 downto 16) - ('0' & signed(settings_tile.Tile_sl) & "000");  
-   load_T_sub  <= loadTexture_T(31 downto 16) - ('0' & signed(settings_tile.Tile_tl) & "000");    
+   load_S_sub  <= loadTexture_S(31 downto 16) - ('0' & signed(load_tile.Tile_sl) & "000");  
+   load_T_sub  <= loadTexture_T(31 downto 16) - ('0' & signed(load_tile.Tile_tl) & "000");    
 
    load_S_corrected <= resize(load_S_sub(15 downto 5), 13) when (settings_loadtype = LOADTYPE_TILE) else load_S_sub(15 downto 3);     
    load_T_corrected <= resize(load_T_sub(15 downto 5), 13) when (settings_loadtype = LOADTYPE_TILE) else load_T_sub(15 downto 3);     
    
-   load_S_shifted <= unsigned(load_S_corrected(11 downto 1)) when (settings_tile.Tile_size = SIZE_8BIT or settings_tile.Tile_format = FORMAT_YUV) else
-                     unsigned(load_S_corrected(10 downto 0)) when (settings_tile.Tile_size = SIZE_16BIT or settings_tile.Tile_size = SIZE_32BIT) else
+   load_S_shifted <= unsigned(load_S_corrected(11 downto 1)) when (load_tile.Tile_size = SIZE_8BIT or load_tile.Tile_format = FORMAT_YUV) else
+                     unsigned(load_S_corrected(10 downto 0)) when (load_tile.Tile_size = SIZE_16BIT or load_tile.Tile_size = SIZE_32BIT) else
                      unsigned(load_S_corrected(12 downto 2));
    
    load_bit3flipped <= load_S_shifted(1) xor load_T_corrected(0);
    
    load_linesize <= lineInfo.Y * (('0' & settings_textureImage.tex_width_m1) + 1);
    
-   load_tbase_mul <= settings_tile.Tile_line * unsigned(load_T_corrected);
-   load_tbase     <= load_tbase_mul(8 downto 0) + settings_tile.Tile_TmemAddr;
+   load_tbase_mul <= load_tile.Tile_line * unsigned(load_T_corrected);
+   load_tbase     <= load_tbase_mul(8 downto 0) + load_tile.Tile_TmemAddr;
    
    -- todo: sorting required?
    load_tmemAddr0 <= (load_tbase & "00") + (load_s_shifted(10 downto 2) & "0" & load_s_shifted(0));
@@ -1245,25 +1345,27 @@ begin
                           TextureRAMData_1(15 downto  0) & TextureReqRAMData(63 downto 16) when (load_MemAddr(2 downto 0) = "110") else 
                           TextureRAMData_1( 7 downto  0) & TextureReqRAMData(63 downto  8);
    
-   load_Ram0Data <= TextureRAMDataMuxed(63 downto 56) & TextureRAMDataMuxed(47 downto 40) when (settings_tile.Tile_format = FORMAT_YUV) else 
+   load_Ram0Data <= TextureRAMDataMuxed(63 downto 56) & TextureRAMDataMuxed(47 downto 40) when (load_tile.Tile_format = FORMAT_YUV) else 
                     TextureRAMDataMuxed(63 downto 48) when (load_T_corrected(0) = '0' or settings_textureImage.tex_size = SIZE_32BIT) else 
                     TextureRAMDataMuxed(31 downto 16);
    
-   load_Ram1Data <= TextureRAMDataMuxed(55 downto 48) & TextureRAMDataMuxed(39 downto 32) when (settings_tile.Tile_format = FORMAT_YUV) else 
+   load_Ram1Data <= TextureRAMDataMuxed(55 downto 48) & TextureRAMDataMuxed(39 downto 32) when (load_tile.Tile_format = FORMAT_YUV) else 
                     TextureRAMDataMuxed(47 downto 32) when (load_T_corrected(0) = '0' or settings_textureImage.tex_size = SIZE_32BIT) else 
                     TextureRAMDataMuxed(15 downto  0);
    
-   load_Ram2Data <= TextureRAMDataMuxed(31 downto 24) & TextureRAMDataMuxed(15 downto 8) when (settings_tile.Tile_format = FORMAT_YUV) else 
+   load_Ram2Data <= TextureRAMDataMuxed(31 downto 24) & TextureRAMDataMuxed(15 downto 8) when (load_tile.Tile_format = FORMAT_YUV) else 
                     TextureRAMDataMuxed(31 downto 16) when (load_T_corrected(0) = '0' or settings_textureImage.tex_size = SIZE_32BIT) else 
                     TextureRAMDataMuxed(63 downto 48);
    
-   load_Ram3Data <= TextureRAMDataMuxed(23 downto 16) & TextureRAMDataMuxed(7 downto 0) when (settings_tile.Tile_format = FORMAT_YUV) else 
+   load_Ram3Data <= TextureRAMDataMuxed(23 downto 16) & TextureRAMDataMuxed(7 downto 0) when (load_tile.Tile_format = FORMAT_YUV) else 
                     TextureRAMDataMuxed(15 downto  0) when (load_T_corrected(0) = '0' or settings_textureImage.tex_size = SIZE_32BIT) else 
                     TextureRAMDataMuxed(47 downto 32);
   
    process (clk1x)
    begin
       if rising_edge(clk1x) then
+      
+         load_tile <= settings_tile; -- constant for the whole load
       
          -- synthesis translate_off
          export_load_done  <= '0'; 
@@ -1342,7 +1444,7 @@ begin
                   
                   TextureRamAddr  <= load_Ram0Addr(9 downto 2);
                   
-                  if (settings_tile.Tile_format = FORMAT_YUV or (settings_tile.Tile_format = FORMAT_RGBA and settings_textureImage.tex_size = SIZE_32BIT)) then
+                  if (load_tile.Tile_format = FORMAT_YUV or (load_tile.Tile_format = FORMAT_RGBA and settings_textureImage.tex_size = SIZE_32BIT)) then
                      TextureRam0Data <= load_Ram2Data;
                      TextureRam1Data <= load_Ram0Data;
                      TextureRam2Data <= load_Ram2Data;
@@ -1409,7 +1511,7 @@ begin
                   
                   export_loadValue.x      <= (others => '0');
                   export_loadValue.y      <= (others => '0');
-                  if (settings_tile.Tile_format = FORMAT_YUV or (settings_tile.Tile_format = FORMAT_RGBA and settings_textureImage.tex_size = SIZE_32BIT)) then
+                  if (load_tile.Tile_format = FORMAT_YUV or (load_tile.Tile_format = FORMAT_RGBA and settings_textureImage.tex_size = SIZE_32BIT)) then
                      if (load_bit3flipped = '1') then
                         export_loadValue.addr   <= 22x"0" & load_Ram2Addr(9 downto 0);
                      else

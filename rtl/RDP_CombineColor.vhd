@@ -61,17 +61,24 @@ architecture arch of RDP_CombineColor is
    signal combiner_add     : tcolor3_s32;
    signal combiner_cut     : tcolor3_s16;
    
-   signal combiner_save    : tcolor3_s16;
+   -- operands, first cycle of 2 cycle mode is loaded in step2, the other one at the trigger
+   signal op_sub           : tcolor3_s16 := (others => (others => '0'));
+   signal op_mul           : tcolor3_s16 := (others => (others => '0'));
+   signal op_add           : tcolor3_s16 := (others => (others => '0'));
+   
+   type tcombine_cut is array(0 to 2) of signed(8 downto 0);
+   signal combine_cut_hold : tcombine_cut := (others => (others => '0'));
+   signal combine_cut_1    : tcombine_cut := (others => (others => '0'));
+   
+   -- synthesis translate_off
+   signal export_Comb_0    : unsigned(63 downto 0) := (others => '0');
+   signal export_Comb_1    : unsigned(63 downto 0) := (others => '0');
+   -- synthesis translate_on
    
    signal errorCombine     : std_logic;
 
 begin 
 
-   mode_sub1 <= settings_combineMode.combine_sub_a_R_0 when (mode2 = '1' and step2 = '1') else settings_combineMode.combine_sub_a_R_1;
-   mode_sub2 <= settings_combineMode.combine_sub_b_R_0 when (mode2 = '1' and step2 = '1') else settings_combineMode.combine_sub_b_R_1;
-   mode_mul  <= settings_combineMode.combine_mul_R_0   when (mode2 = '1' and step2 = '1') else settings_combineMode.combine_mul_R_1;
-   mode_add  <= settings_combineMode.combine_add_R_0   when (mode2 = '1' and step2 = '1') else settings_combineMode.combine_add_R_1;
-   
    primcolor(0) <= settings_primcolor.prim_R;
    primcolor(1) <= settings_primcolor.prim_G;
    primcolor(2) <= settings_primcolor.prim_B;   
@@ -97,7 +104,7 @@ begin
          
          color_sub1(i) <= (others => '0');
          case (to_integer(mode_sub1)) is
-            when 0 => color_sub1(i) <= combiner_save(i);
+            when 0 => color_sub1(i) <= combiner_cut(i);
             when 1 => if ( texture_color(i)(8 downto 7) = "11") then color_sub1(i) <= 7x"7F" & signed(texture_color(i));  else color_sub1(i) <= 7x"00" & signed(texture_color(i));  end if; 
             when 2 => if (texture2_color(i)(8 downto 7) = "11") then color_sub1(i) <= 7x"7F" & signed(texture2_color(i)); else color_sub1(i) <= 7x"00" & signed(texture2_color(i)); end if; 
             when 3 => color_sub1(i) <= x"00" & signed(primcolor(i));
@@ -112,7 +119,7 @@ begin
          
          color_sub2(i) <= (others => '0');
          case (to_integer(mode_sub2)) is
-            when 0 => color_sub2(i) <= combiner_save(i);
+            when 0 => color_sub2(i) <= combiner_cut(i);
             when 1 => if ( texture_color(i)(8 downto 7) = "11") then color_sub2(i) <= 7x"7F" & signed(texture_color(i));  else color_sub2(i) <= 7x"00" & signed(texture_color(i));  end if;
             when 2 => if (texture2_color(i)(8 downto 7) = "11") then color_sub2(i) <= 7x"7F" & signed(texture2_color(i)); else color_sub2(i) <= 7x"00" & signed(texture2_color(i)); end if;
             when 3 => color_sub2(i) <= x"00" & signed(primcolor(i));
@@ -125,7 +132,7 @@ begin
          
          color_mul(i) <= (others => '0');
          case (to_integer(mode_mul)) is
-            when  0 => color_mul(i) <= resize(combiner_save(i)(8 downto 0), 16);
+            when  0 => color_mul(i) <= resize(combiner_cut(i)(8 downto 0), 16);
             when  1 => color_mul(i) <= resize(signed(texture_color(i)), 16);
             when  2 => color_mul(i) <= resize(signed(texture2_color(i)), 16);
             when  3 => color_mul(i) <= x"00" & signed(primcolor(i));
@@ -146,7 +153,7 @@ begin
          
          color_add(i) <= (others => '0');
          case (to_integer(mode_add)) is
-            when 0 => color_add(i) <= combiner_save(i);
+            when 0 => color_add(i) <= combiner_cut(i);
             when 1 => if ( texture_color(i)(8 downto 7) = "11") then color_add(i) <= 7x"7F" & signed(texture_color(i));  else color_add(i) <= 7x"00" & signed(texture_color(i));  end if;
             when 2 => if (texture2_color(i)(8 downto 7) = "11") then color_add(i) <= 7x"7F" & signed(texture2_color(i)); else color_add(i) <= 7x"00" & signed(texture2_color(i)); end if;
             when 3 => color_add(i) <= x"00" & signed(primcolor(i));
@@ -164,8 +171,8 @@ begin
    begin
    
       combiner_sub(i)   <= color_sub1(i) - color_sub2(i);
-      combiner_mul(i)   <= combiner_sub(i) * color_mul(i); 
-      combiner_add(i)   <= combiner_mul(i) + (color_add(i) & x"80");
+      combiner_mul(i)   <= op_sub(i) * op_mul(i); 
+      combiner_add(i)   <= combiner_mul(i) + (op_add(i) & x"80");
       combiner_cut(i)   <= combiner_add(i)(23 downto 8);
    
    end generate;
@@ -175,12 +182,42 @@ begin
    begin
       if rising_edge(clk1x) then
 
+         -- mode for the next clock, which is step2 when 2 cycle mode is triggered
+         if (trigger = '1' and mode2 = '1') then
+            mode_sub1 <= settings_combineMode.combine_sub_a_R_0;
+            mode_sub2 <= settings_combineMode.combine_sub_b_R_0;
+            mode_mul  <= settings_combineMode.combine_mul_R_0;
+            mode_add  <= settings_combineMode.combine_add_R_0;
+         else
+            mode_sub1 <= settings_combineMode.combine_sub_a_R_1;
+            mode_sub2 <= settings_combineMode.combine_sub_b_R_1;
+            mode_mul  <= settings_combineMode.combine_mul_R_1;
+            mode_add  <= settings_combineMode.combine_add_R_1;
+         end if;
+
+         -- STAGE_COMBINER, combiner_cut is the result of the operands loaded before
          if (trigger = '1' or step2 = '1') then
+            op_sub <= combiner_sub;
+            op_mul <= color_mul;
+            op_add <= color_add;
+         end if;
          
+         -- in 2 cycle mode the result is ready the clock after the trigger and must be kept until the next trigger
+         if (step2 = '1') then
             for i in 0 to 2 loop
-               combiner_save(i) <= combiner_cut(i);
+               combine_cut_hold(i) <= combiner_cut(i)(8 downto 0);
             end loop;
+         end if;
          
+         -- STAGE_COMBCUT
+         if (trigger = '1') then
+            for i in 0 to 2 loop
+               if (mode2 = '1') then
+                  combine_cut_1(i) <= combine_cut_hold(i);
+               else
+                  combine_cut_1(i) <= combiner_cut(i)(8 downto 0);
+               end if;
+            end loop;
          end if;
          
          if (trigger = '1') then
@@ -189,18 +226,21 @@ begin
          
             for i in 0 to 2 loop
             
-               if (combiner_cut(i)(8 downto 7) = "11") then
+               -- STAGE_COVERAGE
+               if (combine_cut_1(i)(8 downto 7) = "11") then
                   combine_color(i) <= (others => '0');
-               elsif (combiner_cut(i)(8) = '1') then 
+               elsif (combine_cut_1(i)(8) = '1') then 
                   combine_color(i) <= (others => '1');
                else
-                  combine_color(i) <= unsigned(combiner_cut(i)(7 downto 0));
+                  combine_color(i) <= unsigned(combine_cut_1(i)(7 downto 0));
                end if;
                
             end loop;
             
             -- synthesis translate_off
-            export_Comb_R_All <= unsigned(color_sub1(0)) & unsigned(color_sub2(0)) & unsigned(color_mul(0)) & unsigned(color_add(0));
+            export_Comb_R_All <= export_Comb_1;
+            export_Comb_1     <= export_Comb_0;
+            export_Comb_0     <= unsigned(color_sub1(0)) & unsigned(color_sub2(0)) & unsigned(color_mul(0)) & unsigned(color_add(0));
             -- synthesis translate_on
             
          end if;

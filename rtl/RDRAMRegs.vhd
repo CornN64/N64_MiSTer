@@ -61,16 +61,16 @@ begin
    begin
       if rising_edge(clk1x) then
       
-         read_next    <= '0';
-      
          if (reset = '1') then
             
             bus_done     <= '0';
+            read_next    <= '0';
             
          elsif (ce = '1') then
          
             bus_done     <= '0';
             bus_dataRead <= (others => '0');
+            read_next    <= '0'; -- only with ce, otherwise a read is lost when ce goes off between both steps
 
             -- bus read
             if (bus_read = '1') then

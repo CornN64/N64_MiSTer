@@ -11,6 +11,9 @@ package pFunctions is
    function byteswap16(inval : unsigned(15 downto 0)) return unsigned;
    function byteswap16(inval : std_logic_vector(15 downto 0)) return std_logic_vector;
 
+   -- converts a delay in 62.5 MHz clock cycles to the real clk1x. cycles1s = clk1x cycles per second - 1
+   function scaleClk1x(cycles : integer; cycles1s : integer) return integer;
+
    -- synthesis translate_off
    function to_string_len(inval : integer; inlength: integer) return string;
    -- synthesis translate_on
@@ -18,6 +21,12 @@ package pFunctions is
 end package;
 
 package body pFunctions is
+
+   function scaleClk1x(cycles : integer; cycles1s : integer) return integer is
+      constant scale : integer := (cycles1s + 1) / 250000; -- 250 for 62.5 MHz
+   begin
+      return (cycles / 250) * scale + ((cycles mod 250) * scale) / 250; -- split to stay inside of the integer range
+   end function scaleClk1x;
 
    function byteswap64(inval : std_logic_vector(63 downto 0)) return std_logic_vector is
    begin
