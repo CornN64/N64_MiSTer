@@ -39,8 +39,10 @@ architecture arch of RDP_TexTile is
    signal shifted          : signed(15 downto 0);
             
    signal relative         : signed(16 downto 0);
+   signal relative1        : signed(16 downto 0);
    
    signal clampMax         : unsigned(9 downto 0);
+   signal clampMax1        : unsigned(10 downto 0);
    signal clamp_index      : unsigned(10 downto 0);
    signal clamp_index1     : unsigned(10 downto 0);
    signal clamp_index2     : unsigned(10 downto 0);
@@ -68,7 +70,6 @@ architecture arch of RDP_TexTile is
    signal index_calc_1     : unsigned(9 downto 0) := (others => '0');
    signal index_calc_2     : unsigned(9 downto 0) := (others => '0');
    signal index_calc_3     : unsigned(9 downto 0) := (others => '0');
-   signal index_calc_N     : unsigned(9 downto 0) := (others => '0');
    signal index_calc_N_mux : unsigned(9 downto 0) := (others => '0');
    
    signal index_1          : unsigned(9 downto 0) := (others => '0');
@@ -97,32 +98,37 @@ begin
    shifted <= shift_right(coord, to_integer(tile_shift)) when (tile_shift < 11) else
               coord sll (16 - to_integer(tile_shift));
    
-   relative <= resize(shifted, 17) - to_integer(tile_min & "000");
+   relative  <= resize(shifted, 17) - to_integer(tile_min & "000");
+   relative1 <= resize(shifted, 17) - to_integer(tile_min & "000") + 32; -- next texel
    
    -- clamp
-   clampMax <= tile_max(11 downto 2) - tile_min(11 downto 2);
+   clampMax  <= tile_max(11 downto 2) - tile_min(11 downto 2);
+   clampMax1 <= (clampMax(clampMax'left) & clampMax) + 1;
       
    process (all)
    begin
    
-      clamp_index <= unsigned(relative(15 downto 5));
-      frac        <= unsigned(relative(4 downto 0));
+      -- clamp_index1 is always clamp_index + 1, but the addition is done before the clamping for better timing
+      clamp_index  <= unsigned(relative(15 downto 5));
+      clamp_index1 <= unsigned(relative1(15 downto 5));
+      frac         <= unsigned(relative(4 downto 0));
    
       if (settings_otherModes.cycleType(1) = '0') then -- only in non-copy mode
          if (tile_clamp = '1' or tile_mask = 0) then
             if (to_integer(shifted(15 downto 3)) >= to_integer(tile_max)) then
-               clamp_index <= clampMax(clampMax'left) & clampMax;
-               frac        <= (others => '0');
+               clamp_index  <= clampMax(clampMax'left) & clampMax;
+               clamp_index1 <= clampMax1;
+               frac         <= (others => '0');
             elsif (relative < 0) then
-               clamp_index <= (others => '0');
-               frac        <= (others => '0');
+               clamp_index  <= (others => '0');
+               clamp_index1 <= to_unsigned(1, 11);
+               frac         <= (others => '0');
             end if;
          end if;
       end if;
       
    end process;
    
-   clamp_index1 <= clamp_index + 1;
    clamp_index2 <= clamp_index + 2;
    clamp_index3 <= clamp_index + 3;
    
@@ -153,7 +159,6 @@ begin
       index_calc_1 <= clamp_index1(9 downto 0);
       index_calc_2 <= clamp_index2(9 downto 0);
       index_calc_3 <= clamp_index3(9 downto 0);
-      index_calc_N <= clamp_index(9 downto 0) + 1;
       
       if (tile_mask > 0) then
          if (tile_mirror = '1') then
@@ -161,29 +166,18 @@ begin
             index_calc_1 <= wrapped_index1 and mask;
             index_calc_2 <= wrapped_index2 and mask;
             index_calc_3 <= wrapped_index3 and mask;
-            
-            index_calc_N <= (wrapped_index + 1) and mask;
-            if (wrap = '1') then
-               index_calc_N <= (wrapped_index - 1) and mask;
-            end if; 
-            if (wrap = '1' and ((((wrapped_index and mask) - 1) and mask) = mask)) then index_calc_N <= wrapped_index and mask; end if;
-            if (wrap = '0' and ((wrapped_index and mask)       = mask))            then index_calc_N <= wrapped_index and mask; end if;           
          else
             index_calc   <= clamp_index(9 downto 0)  and mask;
             index_calc_1 <= clamp_index1(9 downto 0) and mask;
             index_calc_2 <= clamp_index2(9 downto 0) and mask;
             index_calc_3 <= clamp_index3(9 downto 0) and mask;
-            
-            index_calc_N <= (clamp_index(9 downto 0) + 1) and mask;
-            if (clamp_index = mask) then
-               index_calc_N  <= (others => '0');
-            end if;
          end if;
       end if;
 
    end process;
    
-   index_calc_N_mux <= index_calc_N when (settings_otherModes.sampleType = '1') else index_calc;
+   -- neighbor texel for filtering is the same as the next texel for copy mode, including wrapping and mirroring at the mask border
+   index_calc_N_mux <= index_calc_1 when (settings_otherModes.sampleType = '1') else index_calc;
    
    process (clk1x)
    begin

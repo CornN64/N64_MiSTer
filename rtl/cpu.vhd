@@ -143,6 +143,7 @@ architecture arch of cpu is
    signal exception                    : std_logic;
    signal exceptionStage1              : std_logic;
    signal exceptionNew3                : std_logic := '0';
+   signal exceptionNew3Addr            : std_logic := '0';
    signal exceptionNewPC               : std_logic;
    signal exceptionFPU                 : std_logic;
    signal exception_COP                : unsigned(1 downto 0);
@@ -2245,6 +2246,13 @@ begin
                      '0';
     
    exceptionNewPC <= '1' when (decodeExcType = EXCTYPE_PC and value1(1 downto 0) > 0) else '0';
+   
+   -- subset of exceptionNew3 that can lead to exception code 4 or 5(address error). Used for the address registers in COP0, 
+   -- so that these don't depend on the slow compares and overflow checks for trap and arithmetic exceptions
+   exceptionNew3Addr <= '0' when (exception = '1' or stall > 0 or executeIgnoreNext = '1' or decodeNew = '0') else
+                        '1' when (EXEExceptionMem = '1' and (decodeMemReadEnable = '1' or decodeMemWriteEnable = '1')) else
+                        '1' when (exceptionNewPC = '1') else
+                        '0';
     
    ---------------------- COP ------------------                  
    FPU_command_ena      <= decodeFPUCommandEnable  when (exception = '0' and stall = 0 and executeIgnoreNext = '0' and decodeNew = '1') else '0';
@@ -3345,6 +3353,7 @@ begin
 
       eret                    => execute_ERET,
       exception3              => exceptionNew3,
+      exception3Addr          => exceptionNew3Addr,
       exceptionNewPC          => exceptionNewPC,
       exceptionPCStore        => value1,
       exceptionFPU            => exceptionFPU,

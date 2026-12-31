@@ -7,6 +7,12 @@ library mem;
 use work.pexport.all;
 
 entity cpu_cop0 is
+   generic
+   (
+      COUNTHACK_ON            : std_logic := '0'; -- counthack
+      COUNTHACK_CLK1          : integer := 3;     --clk ratio -> CLK2/CLK1 = x/93.75
+      COUNTHACK_CLK2          : integer := 4
+   );
    port 
    (
       clk93                   : in  std_logic;
@@ -35,6 +41,7 @@ entity cpu_cop0 is
                     
       eret                    : in  std_logic;
       exception3              : in  std_logic;
+      exception3Addr          : in  std_logic;
       exceptionNewPC          : in  std_logic;
       exceptionPCStore        : in  unsigned(63 downto 0);
       exceptionFPU            : in  std_logic;
@@ -126,6 +133,9 @@ architecture arch of cpu_cop0 is
    signal COP0_5_PAGEMASK                 : unsigned(11 downto 0) := (others => '0');
    signal COP0_6_WIRED                    : unsigned(5 downto 0)  := (others => '0');
    signal COP0_8_BADVIRTUALADDRESS        : unsigned(63 downto 0) := (others => '0');
+
+   signal COUNTHACK_cnt                   : unsigned(15 downto 0) := (others => '0');
+	
    signal COP0_9_COUNT                    : unsigned(32 downto 0) := (others => '0');
    signal COP0_10_ENTRYHI_addressSpaceID  : unsigned(7 downto 0) := (others => '0'); 
    signal COP0_10_ENTRYHI_virtualAddress  : unsigned(26 downto 0) := (others => '0'); 
@@ -157,6 +167,12 @@ architecture arch of cpu_cop0 is
    signal COP0_13_CAUSE_interruptPending  : unsigned(7 downto 0) := (others => '0'); 
    signal COP0_13_CAUSE_coprocessorError  : unsigned(1 downto 0) := (others => '0'); 
    signal COP0_13_CAUSE_branchDelay       : std_logic := '0';
+   
+   -- cause of a new exception is captured without checking if there is an exception and only used while exception = '1' -> better timing
+   signal CAUSE_exceptionCode_new         : unsigned(4 downto 0) := (others => '0'); 
+   signal CAUSE_coprocessorError_new      : unsigned(1 downto 0) := (others => '0'); 
+   signal CAUSE_exceptionCode_act         : unsigned(4 downto 0); 
+   signal CAUSE_coprocessorError_act      : unsigned(1 downto 0); 
    signal COP0_14_EPC                     : unsigned(63 downto 0) := (others => '0'); 
    signal COP0_16_CONFIG_cacheAlgoKSEG0   : unsigned(1 downto 0) := (others => '0'); 
    signal COP0_16_CONFIG_cu               : unsigned(1 downto 0) := (others => '0'); 
@@ -326,7 +342,10 @@ architecture arch of cpu_cop0 is
    type t_ssarray is array(0 to 31) of unsigned(63 downto 0);
    signal ss_in  : t_ssarray := (others => (others => '0'));  
 
-begin 
+begin
+
+   CAUSE_exceptionCode_act    <= CAUSE_exceptionCode_new    when (exception = '1') else COP0_13_CAUSE_exceptionCode;
+   CAUSE_coprocessorError_act <= CAUSE_coprocessorError_new when (exception = '1') else COP0_13_CAUSE_coprocessorError; 
 
    COP1_enable   <= COP0_12_SR_enable_cop1;
    COP2_enable   <= COP0_12_SR_enable_cop2;
@@ -421,9 +440,9 @@ begin
             readValue(31)           <= COP0_12_SR_enable_cop3;
             
          when 13 =>
-            readValue(6 downto 2)   <= COP0_13_CAUSE_exceptionCode;   
+            readValue(6 downto 2)   <= CAUSE_exceptionCode_act;   
             readValue(15 downto 8)  <= COP0_13_CAUSE_interruptPending;   
-            readValue(29 downto 28) <= COP0_13_CAUSE_coprocessorError;   
+            readValue(29 downto 28) <= CAUSE_coprocessorError_act;   
             readValue(31)           <= COP0_13_CAUSE_branchDelay;   
             
          when 14 => readValue <= COP0_14_EPC;
@@ -575,6 +594,8 @@ begin
             COP0_13_CAUSE_exceptionCode     <= (others => '0'); 
             COP0_13_CAUSE_interruptPending  <= (others => '0'); 
             COP0_13_CAUSE_coprocessorError  <= (others => '0'); 
+            CAUSE_exceptionCode_new         <= (others => '0'); 
+            CAUSE_coprocessorError_new      <= (others => '0'); 
             COP0_13_CAUSE_branchDelay       <= ss_in(13)(31);          -- '0'
             COP0_14_EPC                     <= 32x"0" & ss_in(14)(31 downto 0); -- (others => '0'); will not work for savestates with TLB
             COP0_16_CONFIG_cacheAlgoKSEG0   <= ss_in(16)(1 downto 0); -- (others => '0'); required for systemtest
@@ -619,7 +640,18 @@ begin
 
             -- count
             if (cop0Written9 = 0) then
-               COP0_9_COUNT <= COP0_9_COUNT + 1;
+			
+               if (COUNTHACK_ON = '1') then
+                  if (COUNTHACK_cnt >= COUNTHACK_CLK2) then
+                     COUNTHACK_cnt <= COUNTHACK_cnt + COUNTHACK_CLK1 - COUNTHACK_CLK2;
+                     COP0_9_COUNT  <= COP0_9_COUNT + 1;
+                  else
+                     COUNTHACK_cnt <= COUNTHACK_cnt + COUNTHACK_CLK1;
+                  end if;
+               else
+                  COP0_9_COUNT <= COP0_9_COUNT + 1;
+               end if;
+					
                if (COP0_9_COUNT(32 downto 1) = COP0_11_COMPARE) then
                   COP0_13_CAUSE_interruptPending(7) <= '1';
                end if;
@@ -666,7 +698,10 @@ begin
                COP0_14_EPC               <= nextEPC_1;
                COP0_13_CAUSE_branchDelay <= isDelaySlot_1;
                
-               case (COP0_13_CAUSE_exceptionCode(3 downto 0)) is
+               COP0_13_CAUSE_exceptionCode    <= CAUSE_exceptionCode_new;
+               COP0_13_CAUSE_coprocessorError <= CAUSE_coprocessorError_new;
+               
+               case (CAUSE_exceptionCode_new(3 downto 0)) is
                   when x"4" | x"5" | x"9" | x"A" | x"C"  => error_exception <= '1';
                   when others => null;
                end case;
@@ -845,27 +880,28 @@ begin
                   
                      exception <= '1';
                      COP0_12_SR_exceptionLevel   <= '1';
-                     COP0_13_CAUSE_coprocessorError <= "00";
-                     if (decode_irq = '1') then
-                        COP0_13_CAUSE_exceptionCode    <= (others => '0');
-                     elsif (exceptionFPU = '1') then
-                        COP0_13_CAUSE_exceptionCode    <= '0' & x"F";
-                     elsif (TLB_ExcDataRead = '1') then
-                        COP0_13_CAUSE_exceptionCode    <= '0' & x"2";
+                     if (decode_irq = '0' and exceptionFPU = '0' and (TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1')) then
                         tlbMiss3 <= TLB_ExcDataMiss;
-                     elsif (TLB_ExcDataWrite = '1') then
-                        COP0_13_CAUSE_exceptionCode    <= '0' & x"3";
-                        tlbMiss3 <= TLB_ExcDataMiss;
-                     elsif (TLB_ExcDataDirty = '1') then
-                        COP0_13_CAUSE_exceptionCode    <= '0' & x"1";
-                     elsif (exception3 = '1') then
-                        COP0_13_CAUSE_exceptionCode    <= '0' & exceptionCode_3;
-                        COP0_13_CAUSE_coprocessorError <= exception_COP;
-                     else
-                        COP0_13_CAUSE_exceptionCode <= '0' & exceptionCode_1;
                      end if;
                   
                   end if;
+               end if;
+               
+               -- cause for new exception, must not depend on exception3
+               CAUSE_coprocessorError_new <= "00";
+               if (decode_irq = '1') then
+                  CAUSE_exceptionCode_new    <= (others => '0');
+               elsif (exceptionFPU = '1') then
+                  CAUSE_exceptionCode_new    <= '0' & x"F";
+               elsif (TLB_ExcDataRead = '1') then
+                  CAUSE_exceptionCode_new    <= '0' & x"2";
+               elsif (TLB_ExcDataWrite = '1') then
+                  CAUSE_exceptionCode_new    <= '0' & x"3";
+               elsif (TLB_ExcDataDirty = '1') then
+                  CAUSE_exceptionCode_new    <= '0' & x"1";
+               else
+                  CAUSE_exceptionCode_new    <= '0' & exceptionCode_3;
+                  CAUSE_coprocessorError_new <= exception_COP;
                end if;
             end if;
             
@@ -873,7 +909,7 @@ begin
             excAddrWE := '0';
             excAddr   := TLB_dataAddrIn; -- unmodified mem address
             
-            if (exception3 = '1' and (exceptionCode_3 = x"4" or exceptionCode_3 = x"5")) then
+            if (exception3Addr = '1' and (exceptionCode_3 = x"4" or exceptionCode_3 = x"5")) then
                excAddrWE := '1';
                if (exceptionNewPC = '1') then
                   excAddr := exceptionPCStore;
@@ -1365,9 +1401,9 @@ begin
    cop0_export(12)(30)           <= COP0_12_SR_enable_cop2;
    cop0_export(12)(31)           <= COP0_12_SR_enable_cop3;
    
-   cop0_export(13)(6 downto 2)   <= COP0_13_CAUSE_exceptionCode;   
+   cop0_export(13)(6 downto 2)   <= CAUSE_exceptionCode_act;   
    cop0_export(13)(15 downto 8)  <= COP0_13_CAUSE_interruptPending;   
-   cop0_export(13)(29 downto 28) <= COP0_13_CAUSE_coprocessorError;   
+   cop0_export(13)(29 downto 28) <= CAUSE_coprocessorError_act;   
    cop0_export(13)(31)           <= COP0_13_CAUSE_branchDelay;   
    
    cop0_export(14)               <= COP0_14_EPC;
