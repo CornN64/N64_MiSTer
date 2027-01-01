@@ -17,6 +17,8 @@ entity cpu_FPU is
       fpuRegMode        : in  std_logic;
 
       command_ena       : in  std_logic;
+      command_sel       : in  std_logic; -- instruction is a FPU command/transfer, independent of stall
+      transfer_sel      : in  std_logic;
       command_code      : in  unsigned(31 downto 0);
       command_op1       : in  unsigned(63 downto 0);
       command_op2       : in  unsigned(63 downto 0);
@@ -31,6 +33,7 @@ entity cpu_FPU is
       mul_result        : in  unsigned(127 downto 0);
       
       exceptionFPU      : out std_logic := '0';
+      exceptionFPUcause : out std_logic := '0'; -- same as exceptionFPU for the instruction that has an exception, otherwise undefined
       FPU_CF            : out std_logic := '0';
       
       FPUWriteTarget    : out unsigned(4 downto 0) := (others => '0');
@@ -116,6 +119,21 @@ architecture arch of cpu_FPU is
    signal checkInputs2_dn     : std_logic;
    signal checkInputs2_nan    : std_logic;
    signal outputInvalid       : std_logic;
+   signal excCommand          : std_logic;
+   signal excTransfer         : std_logic;
+   signal excResult           : std_logic;
+   signal doneCommand         : std_logic;
+   signal doneResult          : std_logic;
+   signal resetCommand        : std_logic;
+   signal resetTransfer       : std_logic;
+   
+   signal command_ena_1       : std_logic := '0';
+   signal transfer_ena_1      : std_logic := '0';
+   signal excCommand_1        : std_logic := '0';
+   signal excTransfer_1       : std_logic := '0';
+   signal excResult_1         : std_logic := '0';
+   signal exceptionFPU_1      : std_logic;
+   signal outputInvalidSel_1  : std_logic := '0';
    
    signal signA      : std_logic;
    signal signB      : std_logic;   
@@ -161,7 +179,7 @@ architecture arch of cpu_FPU is
    signal exp0A_1                         : std_logic := '0';
    signal zeroA_1                         : std_logic := '0';
    signal zeroB_1                         : std_logic := '0';
-   signal outputInvalid_1                 : std_logic := '0';
+   signal outputInvalid_1                 : std_logic;
    
    signal clz_value                       : unsigned(56 downto 0) := (others => '0');
    signal clz_result                      : integer range 0 to 56 := 0;
@@ -242,7 +260,7 @@ architecture arch of cpu_FPU is
    signal SQRT_running        : std_logic := '0';
    signal SQRT_done           : std_logic := '0';
    signal SQRT_exp            : unsigned(10 downto 0);
-   signal SQRT_startcalc      : std_logic;
+   signal SQRT_calc           : std_logic;
    signal SQRT_complete       : std_logic;
    signal SQRT_lostbits       : std_logic;
    signal SQRT_result         : unsigned(54 downto 0);
@@ -342,122 +360,125 @@ begin
    process (all)
    begin
         
-      command_done      <= '0';
-      exceptionFPU      <= '0';
-      causeReset        <= '0';
+      doneCommand       <= '0';
+      doneResult        <= '0';
+      excCommand        <= '0';
+      excTransfer       <= '0';
+      excResult         <= '0';
+      resetCommand      <= '0';
+      resetTransfer     <= '0';
       checkInputs_dn    <= '0';
       checkInputs_nan   <= '0';      
       checkInputs2_dn   <= '0';
       checkInputs2_nan  <= '0';
       outputInvalid     <= '0';
 
-      if (command_ena = '1') then
-         if (OPgroup = 16 or OPgroup = 17) then
-            case (op) is
-               
-               when OP_ADD | OP_SUB  =>
-                  causeReset        <= '1';
-                  checkInputs_dn    <= '1';
-                  checkInputs_nan   <= '1';                  
-                  checkInputs2_dn   <= '1';
-                  checkInputs2_nan  <= '1';
-                  outputInvalid     <= nanA or nanB;
-                  if (infA = '1' and infB = '1') then 
-                     if (op(0) = '0' and signA /= signB) then outputInvalid <= '1'; end if;
-                     if (op(0) = '1' and signA = signB)  then outputInvalid <= '1'; end if;
-                  end if;
-       
-               when OP_MUL  =>
-                  causeReset        <= '1';
-                  checkInputs_dn    <= '1';
-                  checkInputs_nan   <= '1';                  
-                  checkInputs2_dn   <= '1';
-                  checkInputs2_nan  <= '1';
-                  outputInvalid     <= nanA or nanB or (infA and zeroB) or (infB and zeroA);
-               
-               when OP_DIV  =>
-                  causeReset        <= '1';
-                  checkInputs_dn    <= '1';
-                  checkInputs_nan   <= '1';                  
-                  checkInputs2_dn   <= '1';
-                  checkInputs2_nan  <= '1';
-                  outputInvalid     <= nanA or nanB or (infA and infB) or (zeroA and zeroB);
-               
-               when OP_SQRT =>
-                  causeReset        <= '1';
-                  checkInputs_dn    <= '1';
-                  checkInputs_nan   <= '1';                  
-                  outputInvalid     <= nanA or ((not zeroA) and signA);
+      -- depends on stall, so command_ena and transfer_ena are only added in the last step
+      if (OPgroup = 16 or OPgroup = 17) then
+         case (op) is
             
-               when OP_ABS | OP_NEG =>
-                  command_done      <= not nanA;
-                  causeReset        <= '1';
-                  checkInputs_dn    <= '1';
-                  checkInputs_nan   <= '1';
-                  outputInvalid     <= nanA;   
+            when OP_ADD | OP_SUB  =>
+               resetCommand        <= '1';
+               checkInputs_dn    <= '1';
+               checkInputs_nan   <= '1';                  
+               checkInputs2_dn   <= '1';
+               checkInputs2_nan  <= '1';
+               outputInvalid     <= nanA or nanB;
+               if (infA = '1' and infB = '1') then 
+                  if (op(0) = '0' and signA /= signB) then outputInvalid <= '1'; end if;
+                  if (op(0) = '1' and signA = signB)  then outputInvalid <= '1'; end if;
+               end if;
+       
+            when OP_MUL  =>
+               resetCommand        <= '1';
+               checkInputs_dn    <= '1';
+               checkInputs_nan   <= '1';                  
+               checkInputs2_dn   <= '1';
+               checkInputs2_nan  <= '1';
+               outputInvalid     <= nanA or nanB or (infA and zeroB) or (infB and zeroA);
+            
+            when OP_DIV  =>
+               resetCommand        <= '1';
+               checkInputs_dn    <= '1';
+               checkInputs_nan   <= '1';                  
+               checkInputs2_dn   <= '1';
+               checkInputs2_nan  <= '1';
+               outputInvalid     <= nanA or nanB or (infA and infB) or (zeroA and zeroB);
+            
+            when OP_SQRT =>
+               resetCommand        <= '1';
+               checkInputs_dn    <= '1';
+               checkInputs_nan   <= '1';                  
+               outputInvalid     <= nanA or ((not zeroA) and signA);
+         
+            when OP_ABS | OP_NEG =>
+               doneCommand      <= not nanA;
+               resetCommand        <= '1';
+               checkInputs_dn    <= '1';
+               checkInputs_nan   <= '1';
+               outputInvalid     <= nanA;   
 
-               when OP_MOV =>
-                  command_done <= '1';
+            when OP_MOV =>
+               doneCommand <= '1';
+            
+            when OP_ROUND_L | OP_TRUNC_L | OP_CEIL_L | OP_FLOOR_L | OP_ROUND_W | OP_TRUNC_W | OP_CEIL_W | OP_FLOOR_W | OP_CVT_W | OP_CVT_L =>
+               resetCommand        <= '1';
+               checkInputs_dn    <= '1';          
+            
+            when OP_CVT_S    =>            
+               outputInvalid <= nanA;
+               if (bit64 = '1') then
+                  resetCommand      <= '1';
+                  checkInputs_dn  <= '1';
+                  checkInputs_nan <= '1';
+               else
+                  doneCommand <= '1';
+                  excCommand <= '1';
+               end if;
+            
+            when OP_CVT_D    =>
+               doneCommand  <= not (nanA);
+               outputInvalid <= nanA;
+               if (bit64 = '0') then
+                  resetCommand     <= '1';
+                  checkInputs_dn <= '1';
+                  checkInputs_nan   <= '1';
+               else
+                  excCommand <= '1';
+               end if;
                
-               when OP_ROUND_L | OP_TRUNC_L | OP_CEIL_L | OP_FLOOR_L | OP_ROUND_W | OP_TRUNC_W | OP_CEIL_W | OP_FLOOR_W | OP_CVT_W | OP_CVT_L =>
-                  causeReset        <= '1';
-                  checkInputs_dn    <= '1';          
-               
-               when OP_CVT_S    =>            
-                  outputInvalid <= nanA;
-                  if (bit64 = '1') then
-                     causeReset      <= '1';
-                     checkInputs_dn  <= '1';
-                     checkInputs_nan <= '1';
-                  else
-                     command_done <= '1';
-                     exceptionFPU <= '1';
+            when OP_C_F | OP_C_UN | OP_C_EQ | OP_C_UEQ | OP_C_OLT | OP_C_ULT | OP_C_OLE | OP_C_ULE | OP_C_SF | OP_C_NGLE | OP_C_SEQ | OP_C_NGL | OP_C_LT | OP_C_NGE | OP_C_LE | OP_C_NGT =>
+               doneCommand <= '1';
+               resetCommand   <= '1';
+               if (cmp_inputInvalid_a = '1' or cmp_inputInvalid_b = '1') then
+                  if (csr_ena_invalidOperation = '1') then
+                     excCommand <= '1';
                   end if;
-               
-               when OP_CVT_D    =>
-                  command_done  <= not (nanA);
-                  outputInvalid <= nanA;
-                  if (bit64 = '0') then
-                     causeReset     <= '1';
-                     checkInputs_dn <= '1';
-                     checkInputs_nan   <= '1';
-                  else
-                     exceptionFPU <= '1';
-                  end if;
-                  
-               when OP_C_F | OP_C_UN | OP_C_EQ | OP_C_UEQ | OP_C_OLT | OP_C_ULT | OP_C_OLE | OP_C_ULE | OP_C_SF | OP_C_NGLE | OP_C_SEQ | OP_C_NGL | OP_C_LT | OP_C_NGE | OP_C_LE | OP_C_NGT =>
-                  command_done <= '1';
-                  causeReset   <= '1';
-                  if (cmp_inputInvalid_a = '1' or cmp_inputInvalid_b = '1') then
-                     if (csr_ena_invalidOperation = '1') then
-                        exceptionFPU <= '1';
-                     end if;
-                  end if;
-               
-               when others =>
-                  command_done <= '1';
-                  exceptionFPU <= '1';
-               
-            end case;
-         end if;
-         
-         if (OPgroup = 20 or OPgroup = 21) then
-            case (op) is
-                         
-               when OP_CVT_S    => 
-                  causeReset   <= '1';
-               
-               when OP_CVT_D    => 
-                  causeReset   <= '1';
-               
-               when others =>
-                  exceptionFPU <= '1';
-                  command_done <= '1';
-               
-            end case;
-         end if;
-         
+               end if;
+            
+            when others =>
+               doneCommand <= '1';
+               excCommand <= '1';
+            
+         end case;
       end if;
+      
+      if (OPgroup = 20 or OPgroup = 21) then
+         case (op) is
+                      
+            when OP_CVT_S    => 
+               resetCommand   <= '1';
+            
+            when OP_CVT_D    => 
+               resetCommand   <= '1';
+            
+            when others =>
+               excCommand <= '1';
+               doneCommand <= '1';
+            
+         end case;
+      end if;
+      
       
       transfer_data <= command_op1;
       
@@ -478,107 +499,113 @@ begin
             end if;
             
          when x"3" | x"7" => -- DCFC1 / DCTC1
-            if (transfer_ena = '1') then
-               exceptionFPU <= '1';  
-               causeReset   <= '1';
-            end if;
+            excTransfer   <= '1';
+            resetTransfer <= '1';
             
          when x"6" => -- ctc1
-            if (transfer_ena = '1' and transfer_RD = 31) then
-               if (transfer_value(17) = '1')                              then exceptionFPU <= '1'; end if;
-               if (transfer_value(16) = '1' and transfer_value(11) = '1') then exceptionFPU <= '1'; end if;
-               if (transfer_value(15) = '1' and transfer_value(10) = '1') then exceptionFPU <= '1'; end if;
-               if (transfer_value(14) = '1' and transfer_value( 9) = '1') then exceptionFPU <= '1'; end if;
-               if (transfer_value(13) = '1' and transfer_value( 8) = '1') then exceptionFPU <= '1'; end if;
-               if (transfer_value(12) = '1' and transfer_value( 7) = '1') then exceptionFPU <= '1'; end if;
+            if (transfer_RD = 31) then
+               if (transfer_value(17) = '1')                              then excTransfer  <= '1'; end if;
+               if (transfer_value(16) = '1' and transfer_value(11) = '1') then excTransfer  <= '1'; end if;
+               if (transfer_value(15) = '1' and transfer_value(10) = '1') then excTransfer  <= '1'; end if;
+               if (transfer_value(14) = '1' and transfer_value( 9) = '1') then excTransfer  <= '1'; end if;
+               if (transfer_value(13) = '1' and transfer_value( 8) = '1') then excTransfer  <= '1'; end if;
+               if (transfer_value(12) = '1' and transfer_value( 7) = '1') then excTransfer  <= '1'; end if;
             end if;
             
          when x"8" =>  -- BC1 
-            if (transfer_ena = '1') then  
-               causeReset   <= '1';
-            end if;
+            resetTransfer <= '1';
             
          when others => null;
       end case;
       
       if (checkInputs_dn = '1' and dnA = '1') then
-         exceptionFPU <= '1';
-         command_done <= '1';
+         excCommand <= '1';
+         doneCommand <= '1';
       end if;
       
       if (checkInputs2_dn = '1' and dnB = '1') then
-         exceptionFPU <= '1';
-         command_done <= '1';
+         excCommand <= '1';
+         doneCommand <= '1';
       end if;
       
       if (checkInputs_nan = '1' and nanA = '1') then
          if ((bit64 = '1' and command_op1(51) = '1') or (bit64 = '0' and command_op1(22) = '1')) then
             if (csr_ena_invalidOperation = '1') then
-               exceptionFPU <= '1';
-               command_done <= '1';
+               excCommand <= '1';
+               doneCommand <= '1';
             end if;
          else
-            exceptionFPU <= '1';
-            command_done <= '1';
+            excCommand <= '1';
+            doneCommand <= '1';
          end if;
       end if;      
       
       if (checkInputs2_nan = '1' and nanB = '1') then
          if ((bit64 = '1' and command_op2(51) = '1') or (bit64 = '0' and command_op2(22) = '1')) then
             if (csr_ena_invalidOperation = '1') then
-               exceptionFPU <= '1';
-               command_done <= '1';
+               excCommand <= '1';
+               doneCommand <= '1';
             end if;
          else
-            exceptionFPU <= '1';
-            command_done <= '1';
+            excCommand <= '1';
+            doneCommand <= '1';
          end if;
       end if;
       
       if (exception_checkInputConvert2F = '1') then
-         exceptionFPU <= '1';
-         command_done <= '1';
+         excResult <= '1';
+         doneResult <= '1';
       end if;
       
       if (toInt_unimpl = '1') then
-         exceptionFPU <= '1';
-         command_done <= '1';
+         excResult <= '1';
+         doneResult <= '1';
       end if;
       
       if (shortcut_store = '1') then
-         command_done <= '1';
+         doneResult <= '1';
          
          if (flag_divbyzero = '1' and csr_ena_divisionByZero = '1') then
-            exceptionFPU <= '1';
+            excResult <= '1';
          end if;     
       end if;
          
       if (outputInvalid_1 = '1') then
-         command_done <= '1';
+         doneResult <= '1';
          if (csr_ena_invalidOperation = '1') then
-            exceptionFPU <= '1';
+            excResult <= '1';
          end if;    
       end if;
          
       if (toInt_store = '1' or round_store = '1') then
       
-         command_done <= '1';
+         doneResult <= '1';
       
          if (flag_underflow = '1' and (csr_flushSubnormals = '0' or csr_ena_underflow = '1' or csr_ena_inexact = '1')) then
-            exceptionFPU <= '1';
+            excResult <= '1';
          end if;
          
          if ((round_inexact = '1' or flag_inexact = '1') and csr_ena_inexact = '1') then
-            exceptionFPU <= '1';
+            excResult <= '1';
          end if;
          
          if ((round_overflow = '1' or flag_overflow = '1') and csr_ena_overflow = '1') then
-            exceptionFPU <= '1';
+            excResult <= '1';
          end if;
          
       end if;
   
    end process;
+   
+   exceptionFPU      <= (command_ena and excCommand)  or (transfer_ena and excTransfer) or excResult;
+   exceptionFPUcause <= (command_sel and excCommand)  or (transfer_sel and excTransfer) or excResult;
+   command_done      <= (command_ena and doneCommand) or doneResult;
+   causeReset        <= (command_ena and resetCommand) or (transfer_ena and resetTransfer);
+   
+   -- registered in parts, so the registers don't depend on the check of the operands and on stall at the same time
+   exceptionFPU_1    <= (command_ena_1 and excCommand_1) or (transfer_ena_1 and excTransfer_1) or excResult_1;
+   outputInvalid_1   <= outputInvalidSel_1 and command_ena_1 and (not excCommand_1) and (not excResult_1);
+   error_FPU         <= exceptionFPU_1;
    
 ---------------------------------------------------------------------
 --------------- new command/transfer and result writeback  ----------
@@ -599,10 +626,14 @@ begin
          exp0A_1         <= exp0A;
          zeroA_1         <= zeroA;
          zeroB_1         <= zeroB;
-         outputInvalid_1 <= outputInvalid and (not exceptionFPU);
+         command_ena_1      <= command_ena;
+         transfer_ena_1     <= transfer_ena;
+         excCommand_1       <= excCommand;
+         excTransfer_1      <= excTransfer;
+         excResult_1        <= excResult;
+         outputInvalidSel_1 <= outputInvalid;
       
          FPUWriteEnable                <= '0';
-         error_FPU                     <= exceptionFPU;           
          ADD_start                     <= '0';
          SUB_start                     <= '0';
          MUL_start                     <= '0';
@@ -631,6 +662,42 @@ begin
                csr_cause_unimplemented    <= '0';
             end if;
          
+            -- data is only used together with FPUWriteEnable, so it can be selected in every clock cycle without checking command_ena or transfer_ena
+            if (OPgroup(4) = '0') then
+               FPUWriteData <= transfer_value;
+               if (transfer_code = x"4" and fpuRegMode = '0' and transfer_RD(0) = '1') then -- mtc1
+                  FPUWriteData(63 downto 32) <= transfer_value(31 downto 0);
+               end if;
+            else
+               case (op) is
+                  when OP_ABS => 
+                     if (bit64) then
+                        FPUWriteData <= '0' & command_op1(62 downto 0);
+                     else
+                        FPUWriteData <= 33x"0" & command_op1(30 downto 0);
+                     end if;
+                     
+                  when OP_NEG => 
+                     if (bit64) then
+                        FPUWriteData <= not(command_op1(63)) & command_op1(62 downto 0);
+                     else
+                        FPUWriteData <= 32x"0" & not(command_op1(31)) & command_op1(30 downto 0);
+                     end if;
+                     
+                  when OP_CVT_D =>
+                     if (infA = '1') then
+                        FPUWriteData <= signA & 11x"7FF" & mantA;
+                     else
+                        FPUWriteData <= signA & (expA + 1023 - 127) & mantA(22 downto 0) & 29x"0";
+                        if (expA = 0) then
+                           FPUWriteData(62 downto 52) <= (others => '0');
+                        end if;
+                     end if;
+                     
+                  when others => FPUWriteData <= command_op1; -- OP_MOV
+               end case;
+            end if;
+         
             if (command_ena = '1') then
             
                FPUWriteTarget <= command_code(10 downto 6);
@@ -649,23 +716,12 @@ begin
                   
                      when OP_ABS => 
                         FPUWriteEnable <= '1';
-                        if (bit64) then
-                           FPUWriteData <= '0' & command_op1(62 downto 0);
-                        else
-                           FPUWriteData <= 33x"0" & command_op1(30 downto 0);
-                        end if;
 
                      when OP_MOV =>
                         FPUWriteEnable <= '1';
-                        FPUWriteData   <= command_op1;
 
                      when OP_NEG => 
                         FPUWriteEnable <= '1';
-                        if (bit64) then
-                           FPUWriteData <= not(command_op1(63)) & command_op1(62 downto 0);
-                        else
-                           FPUWriteData <= 32x"0" & not(command_op1(31)) & command_op1(30 downto 0);
-                        end if;
                      
                      when OP_ROUND_L  =>
                         toInt_start    <= '1';
@@ -718,16 +774,7 @@ begin
                      when OP_CVT_D    =>
                         FPUWriteEnable <= '1';
                         bit64Out       <= '1'; 
-                        if (bit64 = '0') then
-                           if (infA = '1') then
-                              FPUWriteData <= signA & 11x"7FF" & mantA;
-                           else
-                              FPUWriteData <= signA & (expA + 1023 - 127) & mantA(22 downto 0) & 29x"0";
-                              if (expA = 0) then
-                                 FPUWriteData(62 downto 52) <= (others => '0');
-                              end if;
-                           end if;
-                        else
+                        if (bit64 = '1') then
                            csr_cause_unimplemented <= '1';
                         end if;
                      
@@ -816,7 +863,6 @@ begin
             if (transfer_ena = '1') then
             
                FPUWriteTarget <= transfer_RD;
-               FPUWriteData   <= transfer_value;
                FPUWriteMask   <= "11";
                
                if (fpuRegMode = '0') then
@@ -837,7 +883,6 @@ begin
                         FPUWriteMask        <= "01"; 
                      else
                         if (transfer_RD(0) = '1') then
-                           FPUWriteData(63 downto 32) <= transfer_value(31 downto 0);
                            FPUWriteMask   <= "10";
                         else
                            FPUWriteMask   <= "01";
@@ -900,7 +945,7 @@ begin
          end if;
          
          -- writeback invalid
-         if (outputInvalid = '1') then
+         if (outputInvalid = '1' and command_ena = '1') then
             FPUWriteEnable <= '0';
          end if;
          if (outputInvalid_1 = '1') then
@@ -1166,7 +1211,8 @@ begin
    begin
       if (rising_edge(clk93)) then
       
-         if (command_ena = '1' and op = 3) then
+         -- operands are loaded in every clock cycle while no division is running, so loading does not depend on command_ena
+         if (DIV_start = '0' and DIV_running = '0') then
             dividend     <= 4x"0" & mantA;
             divisor      <= 4x"0" & mantB;
             quotient     <= (others => '0');
@@ -1174,11 +1220,11 @@ begin
             if (bit64 = '1') then
                dividend(52) <= not exp0A;
                divisor(52)  <= '1';
-                divstep     <= 55; 
+               divstep      <= 55; 
             else
                dividend(23) <= not exp0A;
                divisor(23)  <= '1';
-                divstep     <= 26;
+               divstep      <= 26;
             end if;
          elsif (DIV_complete = '0') then
             dividend_next := dividend;
@@ -1188,9 +1234,10 @@ begin
             end if;
             divremain <= dividend_next;
             dividend <= dividend_next(dividend_next'left-1 downto 0) & '0';
-            divstep  <= divstep - 1;
             if (divstep = 0) then
                DIV_complete <= '1';
+            else
+               divstep  <= divstep - 1;
             end if;
          end if;
          
@@ -1203,7 +1250,7 @@ begin
   
    -- SQRT
 
-   SQRT_startcalc <= '1' when (command_ena = '1' and op = 4) else '0';
+   SQRT_calc <= SQRT_start or SQRT_running;
 
    icpu_FPU_sqrt : entity work.cpu_FPU_sqrt
    port map
@@ -1211,7 +1258,7 @@ begin
       clk               => clk93,
       reset             => reset,
                         
-      start             => SQRT_startcalc,
+      calc              => SQRT_calc,
       bit64             => bit64,
       exp0              => expA(0),
       mant              => mantA,
@@ -1617,7 +1664,7 @@ begin
          CISD_stage3 <= CISD_stage2;
          
          -- stage 0
-         if (command_ena = '1' and OPgroup(2) = '1') then
+         if (CIS_start = '0' and CID_start = '0' and CIS_stage1 = '0' and CID_stage1 = '0' and CISD_stage2 = '0' and CISD_stage3 = '0') then
             if (bit64 = '1') then
                clz_value <= unsigned(abs(resize(signed(command_op1(55 downto 0)), 57)));
             else

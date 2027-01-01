@@ -210,16 +210,18 @@ begin
             
                when IDLE =>
                   fill_addrTag_sav <= fill_addrTag(13 downto 0);
-                  if (CacheCommandEna = '1' and (CacheCommand = 5x"00" or CacheCommand = 5x"10")) then
-                     -- HACK!
-                     -- todo: should only clear if tag matches
+                  -- data and address are only used together with tag_wren_a -> don't depend on CacheCommandEna
+                  tag_address_a <= std_logic_vector(CacheCommandAddr(13 downto 5));
+                  if (CacheCommand(3) = '1') then
+                     tag_data_a  <= TagLo_Valid & std_logic_vector(TagLo_Addr(19 downto 0));
+                  else
+                     tag_data_a  <= (others => '0');
+                  end if;
+                  
+                  -- HACK! for 00 and 10
+                  -- todo: should only clear if tag matches
+                  if (CacheCommandEna = '1' and (CacheCommand = 5x"00" or CacheCommand = 5x"10" or CacheCommand = 5x"08")) then
                      tag_wren_a     <= '1';
-                     tag_data_a     <= (others => '0');
-                     tag_address_a  <= std_logic_vector(CacheCommandAddr(13 downto 5));
-                  elsif (CacheCommandEna = '1' and CacheCommand = 5x"08") then
-                     tag_wren_a     <= '1';
-                     tag_data_a     <= TagLo_Valid & std_logic_vector(TagLo_Addr(19 downto 0));
-                     tag_address_a  <= std_logic_vector(CacheCommandAddr(13 downto 5));
                   elsif (fill_request = '1' or fill_latched = '1') then
                      state          <= FILL;
                      ram_request    <= '1';

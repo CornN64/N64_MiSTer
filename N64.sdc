@@ -30,3 +30,11 @@ set_multicycle_path -hold  -start 1 -from [get_registers {*|RSP_core:iRSP_core|R
 set clk1x_name {emu|pll|pll_inst|altera_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}
 set_multicycle_path -hold -end 1 -from [get_clocks $clk1x_name] -to [get_registers {*|DDR3Mux:iDDR3Mux|sel_dataWrite[*] *|DDR3Mux:iDDR3Mux|sel_writeMask[*] *|DDR3Mux:iDDR3Mux|sel_address[*] *|DDR3Mux:iDDR3Mux|sel_burst[*] *|DDR3Mux:iDDR3Mux|sel_rnw*}]
 set_multicycle_path -hold -end 1 -from [get_clocks $clk1x_name] -to [get_registers {*|DDR3Mux:iDDR3Mux|SyncFifoFallThrough:*}]
+
+# Loading of CPU registers from a savestate:
+# - address and data arrive one clock cycle before the write enable and stay constant for several clock cycles -> 2 clock cycles
+# - ss_in is only used while the CPU is in reset, for at least 8 clk1x cycles after the last write -> 2 clock cycles
+set_multicycle_path -setup -end 2 -from [get_registers {*|savestates:isavestates|SS_DataWrite_93[*] *|savestates:isavestates|SS_Adr_93[*]}]
+set_multicycle_path -hold  -end 1 -from [get_registers {*|savestates:isavestates|SS_DataWrite_93[*] *|savestates:isavestates|SS_Adr_93[*]}]
+set_multicycle_path -setup -end 2 -from [get_registers {*|cpu:icpu|ss_in[*][*] *|cpu:icpu|cpu_cop0:icop0|ss_in[*][*]}]
+set_multicycle_path -hold  -end 1 -from [get_registers {*|cpu:icpu|ss_in[*][*] *|cpu:icpu|cpu_cop0:icop0|ss_in[*][*]}]

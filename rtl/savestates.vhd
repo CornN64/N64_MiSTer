@@ -164,6 +164,7 @@ architecture arch of savestates is
    signal SS_DataWrite_93_1   : std_logic_vector(63 downto 0) := (others => '0');
    signal SS_Adr_93_1         : unsigned(11 downto 0) := (others => '0');
    signal SS_wren_93_1        : std_logic_vector(SAVETYPESCOUNT - 1 downto 0) := (others => '0');
+   signal SS_wren_93_2        : std_logic_vector(SAVETYPESCOUNT - 1 downto 0) := (others => '0');
 
 begin 
 
@@ -185,7 +186,8 @@ begin
          SS_wren_93_1      <= SS_wren;  
          SS_DataWrite_93   <= SS_DataWrite_93_1;
          SS_Adr_93         <= SS_Adr_93_1;      
-         SS_wren_93        <= SS_wren_93_1;  
+         SS_wren_93_2      <= SS_wren_93_1;  
+         SS_wren_93        <= SS_wren_93_2; -- one clock cycle after address and data, which stay constant until the next write -> multicycle in N64.sdc
          cpu_PRENMI      <= cpu_PRENMI_1x;
       end if;
    end process;

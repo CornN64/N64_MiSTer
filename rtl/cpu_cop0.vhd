@@ -45,6 +45,7 @@ entity cpu_cop0 is
       exceptionNewPC          : in  std_logic;
       exceptionPCStore        : in  unsigned(63 downto 0);
       exceptionFPU            : in  std_logic;
+      exceptionFPUcause       : in  std_logic; -- only valid if there is an exception
       exceptionCode_1         : in  unsigned(3 downto 0);
       exceptionCode_3         : in  unsigned(3 downto 0);
       exception_COP           : in  unsigned(1 downto 0);
@@ -200,6 +201,9 @@ architecture arch of cpu_cop0 is
    signal tlbMiss1                        : std_logic := '0';
    signal tlbMiss3                        : std_logic := '0';
    
+   signal excEPC                          : unsigned(63 downto 0) := (others => '0');
+   signal excEPC_write                    : std_logic := '0';
+   signal reset_1                         : std_logic := '0';
    signal nextEPC_1                       : unsigned(63 downto 0) := (others => '0');
    signal isDelaySlot_1                   : std_logic := '0';
    
@@ -563,7 +567,6 @@ begin
             COP0_3_ENTRYLO1_dirty           <= '0';       
             COP0_3_ENTRYLO1_valid           <= '0';       
             COP0_3_ENTRYLO1_global          <= '0';
-            COP0_4_CONTEXT_PTE              <= (others => '0');
             COP0_4_CONTEXT_BADVPN           <= (others => '0');
             COP0_5_PAGEMASK                 <= (others => '0');
             COP0_6_WIRED                    <= ss_in(6)(5 downto 0); -- (others => '0');
@@ -601,24 +604,17 @@ begin
             CAUSE_exceptionCode_new         <= (others => '0'); 
             CAUSE_coprocessorError_new      <= (others => '0'); 
             COP0_13_CAUSE_branchDelay       <= ss_in(13)(31);          -- '0'
-            COP0_14_EPC                     <= 32x"0" & ss_in(14)(31 downto 0); -- (others => '0'); will not work for savestates with TLB
             COP0_16_CONFIG_cacheAlgoKSEG0   <= ss_in(16)(1 downto 0); -- (others => '0'); required for systemtest
             COP0_16_CONFIG_cu               <= (others => '0'); 
             COP0_16_CONFIG_bigEndian        <= '1';
             COP0_16_CONFIG_sysadWBPattern   <= (others => '0'); 
             COP0_16_CONFIG_systemClockRatio <= (others => '1'); 
             COP0_17_LOADLINKEDADDRESS       <= (others => '0'); 
-            COP0_18_WATCHLO                 <= (others => '0');   
-            COP0_19_WATCHHI                 <= (others => '0');   
-            COP0_20_XCONTEXT_PTE            <= (others => '0');
             COP0_20_XCONTEXT_Region         <= (others => '0');
             COP0_20_XCONTEXT_BadVPN         <= (others => '0');
-            COP0_26_PARITYERROR             <= (others => '0');  
             COP0_28_TAGLO_primaryCacheState <= (others => '0');     
             COP0_28_TAGLO_physicalAddress   <= (others => '0');     
-            COP0_30_EPCERROR                <= (others => '0'); 
             
-            COP0_LATCH                      <= (others => '0'); 
             
             bit64mode                       <= '0';
             
@@ -632,6 +628,7 @@ begin
             TLB_Data_fetchReq_saved         <= '0';
             tlbMiss1                        <= '0';
             tlbMiss3                        <= '0';
+            excEPC_write                    <= '0';
             
          elsif (ce = '1') then
          
@@ -696,10 +693,47 @@ begin
             --COP0_13_CAUSE_interruptPending(7) <= '0';
 -- synthesis translate_on
             
+            -- EPC of an exception is written one clock cycle later, the first instruction of the exception handler comes much later
+            excEPC_write <= '0';
+            if (excEPC_write = '1') then
+               COP0_14_EPC <= excEPC;
+            end if;
+            
+            -- registers without effect on the CPU itself: writing does not have to wait for the end of a stall,
+            -- because writeValue doesn't change until then and older instructions no longer read these registers
+            if (exception = '0' and executeNew = '1' and writeEnable = '1') then
+               COP0_LATCH <= writeValue;
+               case (to_integer(regIndex)) is
+                     when 2 =>
+                        COP0_2_ENTRYLO0_phyAdr <= writeValue(29 downto 6);
+                        COP0_2_ENTRYLO0_cache  <= writeValue(5 downto 3); 
+                        COP0_2_ENTRYLO0_dirty  <= writeValue(2);          
+                        COP0_2_ENTRYLO0_valid  <= writeValue(1);          
+                        COP0_2_ENTRYLO0_global <= writeValue(0);          
+                     
+                     when 3 =>
+                        COP0_3_ENTRYLO1_phyAdr <= writeValue(29 downto 6);
+                        COP0_3_ENTRYLO1_cache  <= writeValue(5 downto 3); 
+                        COP0_3_ENTRYLO1_dirty  <= writeValue(2);          
+                        COP0_3_ENTRYLO1_valid  <= writeValue(1);          
+                        COP0_3_ENTRYLO1_global <= writeValue(0);     
+                     
+                     when 4 => COP0_4_CONTEXT_PTE <= writeValue(63 downto 23);
+                     when 14 => COP0_14_EPC <= writeValue;
+                     when 18 => COP0_18_WATCHLO <= writeValue(31 downto 3) & '0' & writeValue(1 downto 0);
+                     when 19 => COP0_19_WATCHHI <= writeValue(3 downto 0);
+                     when 20 => COP0_20_XCONTEXT_PTE <= writeValue(63 downto 33);
+                     when 26 => COP0_26_PARITYERROR <= writeValue(7 downto 0);
+                     when 30 => COP0_30_EPCERROR <= writeValue;
+                     when others => null;   
+               end case;
+            end if;
+            
             -- CPU access
             if (exception = '1') then
          
-               COP0_14_EPC               <= nextEPC_1;
+               excEPC                    <= nextEPC_1;
+               excEPC_write              <= '1';
                COP0_13_CAUSE_branchDelay <= isDelaySlot_1;
                
                COP0_13_CAUSE_exceptionCode    <= CAUSE_exceptionCode_new;
@@ -711,31 +745,14 @@ begin
                end case;
          
             elsif (stall4Masked = 0 and executeNew = '1') then
-               if (writeEnable = '1') then
+               if (writeEnable = '1') then -- other registers, see below
                
-                  COP0_LATCH <= writeValue;
-                  
                   case (to_integer(regIndex)) is
                      
                      when 0 =>
                         COP0_0_INDEX_tlbEntry     <= writeValue(5 downto 0);
                         COP0_0_INDEX_probefailure <= writeValue(31);
                         
-                        when 2 =>
-                           COP0_2_ENTRYLO0_phyAdr <= writeValue(29 downto 6);
-                           COP0_2_ENTRYLO0_cache  <= writeValue(5 downto 3); 
-                           COP0_2_ENTRYLO0_dirty  <= writeValue(2);          
-                           COP0_2_ENTRYLO0_valid  <= writeValue(1);          
-                           COP0_2_ENTRYLO0_global <= writeValue(0);          
-                        
-                        when 3 =>
-                           COP0_3_ENTRYLO1_phyAdr <= writeValue(29 downto 6);
-                           COP0_3_ENTRYLO1_cache  <= writeValue(5 downto 3); 
-                           COP0_3_ENTRYLO1_dirty  <= writeValue(2);          
-                           COP0_3_ENTRYLO1_valid  <= writeValue(1);          
-                           COP0_3_ENTRYLO1_global <= writeValue(0);     
-                        
-                        when 4 => COP0_4_CONTEXT_PTE <= writeValue(63 downto 23);
                         when 5 => COP0_5_PAGEMASK <= writeValue(24 downto 13);
                         
                         when 6 => 
@@ -787,7 +804,6 @@ begin
                            COP0_12_SR_enable_cop3         <= writeValue(31);
                            
                         when 13 => COP0_13_CAUSE_interruptPending(1 downto 0) <= writeValue(9 downto 8);
-                        when 14 => COP0_14_EPC <= writeValue;
                         
                         when 16 =>
                            COP0_16_CONFIG_cacheAlgoKSEG0 <= writeValue(1 downto 0);
@@ -798,16 +814,11 @@ begin
                      
                         when 17 => COP0_17_LOADLINKEDADDRESS(31 downto 0) <= writeValue(31 downto 0);
                         
-                        when 18 => COP0_18_WATCHLO <= writeValue(31 downto 3) & '0' & writeValue(1 downto 0);
-                        when 19 => COP0_19_WATCHHI <= writeValue(3 downto 0);
-                        when 20 => COP0_20_XCONTEXT_PTE <= writeValue(63 downto 33);
-                        when 26 => COP0_26_PARITYERROR <= writeValue(7 downto 0);
                         
                         when 28 =>
                            COP0_28_TAGLO_primaryCacheState <= writeValue(7 downto 6);
                            COP0_28_TAGLO_physicalAddress   <= writeValue(27 downto 8);
                            
-                        when 30 => COP0_30_EPCERROR <= writeValue;
                      
                      when others => null;   
                         
@@ -860,10 +871,11 @@ begin
                if (exception = '0' and exceptionStage1 = '1') then
                   COP0_13_CAUSE_coprocessorError <= "00";
                   COP0_13_CAUSE_exceptionCode    <= '0' & x"2";
-                  COP0_14_EPC                  <= TLB_Instr_fetchAddrIn;
+                  excEPC                       <= TLB_Instr_fetchAddrIn;
+                  excEPC_write                 <= '1';
                   COP0_13_CAUSE_branchDelay    <= '0';
                   if (nextDelaySlot = '1') then
-                     COP0_14_EPC               <= TLB_Instr_fetchAddrIn - 4;
+                     excEPC                    <= TLB_Instr_fetchAddrIn - 4;
                      COP0_13_CAUSE_branchDelay <= '1';
                   end if;
                end if;
@@ -876,33 +888,26 @@ begin
             end if;
             
             if (exception = '0') then
-               if (stall = 0 or exceptionFPU = '1' or TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1' or TLB_ExcDataDirty = '1') then
-               
-                  tlbMiss3 <= '0';
-               
-                  if (decode_irq = '1' or exceptionFPU = '1' or exception3 = '1' or TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1' or TLB_ExcDataDirty = '1') then
-                  
-                     exception <= '1';
-                     COP0_12_SR_exceptionLevel   <= '1';
-                     if (decode_irq = '0' and exceptionFPU = '0' and (TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1')) then
-                        tlbMiss3 <= TLB_ExcDataMiss;
-                     end if;
-                  
-                  end if;
+               if ((stall = 0 and (decode_irq = '1' or exception3 = '1')) or exceptionFPU = '1' or TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1' or TLB_ExcDataDirty = '1') then
+                  exception                 <= '1';
+                  COP0_12_SR_exceptionLevel <= '1';
                end if;
                
-               -- cause for new exception, must not depend on exception3
+               -- type of new exception, only used together with exception = 1, so it must not depend on exception3, exceptionFPU and stall
+               -- a TLB data exception and a FPU exception never come at the same time, both need stage 3
+               tlbMiss3 <= (not decode_irq) and (TLB_ExcDataRead or TLB_ExcDataWrite) and TLB_ExcDataMiss;
+               
                CAUSE_coprocessorError_new <= "00";
                if (decode_irq = '1') then
                   CAUSE_exceptionCode_new    <= (others => '0');
-               elsif (exceptionFPU = '1') then
-                  CAUSE_exceptionCode_new    <= '0' & x"F";
                elsif (TLB_ExcDataRead = '1') then
                   CAUSE_exceptionCode_new    <= '0' & x"2";
                elsif (TLB_ExcDataWrite = '1') then
                   CAUSE_exceptionCode_new    <= '0' & x"3";
                elsif (TLB_ExcDataDirty = '1') then
                   CAUSE_exceptionCode_new    <= '0' & x"1";
+               elsif (exceptionFPUcause = '1') then
+                  CAUSE_exceptionCode_new    <= '0' & x"F";
                else
                   CAUSE_exceptionCode_new    <= '0' & exceptionCode_3;
                   CAUSE_coprocessorError_new <= exception_COP;
@@ -1072,6 +1077,19 @@ begin
             end case;
 
          end if; -- ce
+         
+         -- not read or written directly after reset -> one clock cycle later for better timing
+         reset_1 <= reset;
+         if (reset_1 = '1') then
+            COP0_30_EPCERROR                <= (others => '0'); 
+            COP0_18_WATCHLO                 <= (others => '0');   
+            COP0_19_WATCHHI                 <= (others => '0');   
+            COP0_26_PARITYERROR             <= (others => '0');  
+            COP0_LATCH                      <= (others => '0'); 
+            COP0_14_EPC                     <= 32x"0" & ss_in(14)(31 downto 0); -- (others => '0'); will not work for savestates with TLB
+            COP0_20_XCONTEXT_PTE            <= (others => '0');
+            COP0_4_CONTEXT_PTE              <= (others => '0');
+         end if;
          
          TLB_init <= '0';
          

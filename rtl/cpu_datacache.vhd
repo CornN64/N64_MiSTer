@@ -374,6 +374,7 @@ begin
                   tag_data_cmd   <= write_ena & '1' & std_logic_vector(RW_addr(31 downto 12)); -- default for fill
                   tag_addr_cmd   <= std_logic_vector(tag_addr_1(12 downto 4)); 
                   writeback_addr <= unsigned(tag_compare(19 downto 0)) & RW_addr(11 downto 4) & "0000";
+                  writeTagValue  <= tag_compare(20) & tag_compare(21) & unsigned(tag_compare(19 downto 0)); -- valid & dirty & 20 bit address, only used with writeTagEna
                   
                   if ((read_ena = '1' or write_ena = '1') and read_hit = '0') then
                      if (tag_compare(21) = '1') then
@@ -404,7 +405,6 @@ begin
                      state          <= COMMANDPROCESS;
                      isCommand      <= '1';
                      tag_read_addr(3 downto 0) <= "0000";
-                     writeTagValue  <= tag_compare(20) & tag_compare(21) & unsigned(tag_compare(19 downto 0)); -- valid & dirty & 20 bit address
                   
                      case (CacheCommand) is
                      

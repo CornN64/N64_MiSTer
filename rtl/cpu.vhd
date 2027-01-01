@@ -158,6 +158,7 @@ architecture arch of cpu is
    signal exceptionNew3Addr            : std_logic := '0';
    signal exceptionNewPC               : std_logic;
    signal exceptionFPU                 : std_logic;
+   signal exceptionFPUcause            : std_logic;
    signal exception_COP                : unsigned(1 downto 0);
    
    signal exception_SR                 : unsigned(31 downto 0) := (others => '0');
@@ -194,6 +195,12 @@ architecture arch of cpu is
    signal hi_2                         : unsigned(63 downto 0) := (others => '0');
    signal lo_2                         : unsigned(63 downto 0) := (others => '0');
 -- synthesis translate_on
+   
+   signal hi_act                       : unsigned(63 downto 0);
+   signal lo_act                       : unsigned(63 downto 0);
+   signal hilo_newValue                : unsigned(63 downto 0) := (others => '0');
+   signal hi_write                     : std_logic := '0';
+   signal lo_write                     : std_logic := '0';
    
    signal decSlow1                     : std_logic;
    signal decSlow2                     : std_logic;
@@ -246,13 +253,14 @@ architecture arch of cpu is
    signal cache_commandEnableI         : std_logic;
    signal cache_commandEnableD         : std_logic;
    
-   signal cacheHitLast                 : std_logic := '0';
    
    -- regs           
    signal fetchReady                   : std_logic := '0';
    
    -- wires   
    signal mem1_request                 : std_logic := '0';
+   signal instrcache_fill_sel          : std_logic := '0';
+   signal mem1_request_sel             : std_logic := '0';
    signal mem1_cacherequest            : std_logic := '0';
    signal mem1_address                 : unsigned(31 downto 0) := (others => '0'); 
             
@@ -449,8 +457,9 @@ architecture arch of cpu is
    
    signal calcResult_lesserSigned      : std_logic;
    signal calcResult_lesserUnSigned    : std_logic;
-   signal calcResult_lesserIMMSigned   : std_logic;
-   signal calcResult_lesserIMMUnsigned : std_logic;
+   signal calcCheck_value2             : unsigned(63 downto 0);
+   signal calcCheck_subLong            : unsigned(64 downto 0);
+   signal decodeTrapImm                : std_logic := '0';
    signal calcResult_equal             : std_logic;
    
    signal executeShamt                 : unsigned(5 downto 0);
@@ -750,54 +759,40 @@ begin
             end if;
 
             -- only 1 action from stage 4 can be active at any time
+            if (datacache_wb_ena = '1' or mem4_request = '1' or datacache_request = '1' or mem1_request = '1' or instrcache_request = '1') then
+               writefifo_wr            <= '1';
+            elsif (mem1_request_latched = '1') then
+               writefifo_wr            <= '1';
+               mem1_request_latched    <= '0';
+            end if;
+            
+            -- data is only used together with writefifo_wr -> selection must not depend on mem4_request, as this depends on stall
+            -- mem4_request is never active together with a request from stage 1, because stage 1 is stalled until its request is done
+            writefifo_Din( 63 downto  0) <= mem4_dataWrite;
+            writefifo_Din( 95 downto 64) <= std_logic_vector(mem4_address);
+            writefifo_Din(103 downto 96) <= mem4_writeMask;
+            writefifo_Din(104)           <= '1';
+            writefifo_Din(105)           <= not executeMemWriteEnable;
+            writefifo_Din(106)           <= mem4_req64;
+            writefifo_Din(107)           <= '0';
             if (datacache_wb_ena = '1') then
-               writefifo_wr                 <= '1';
                writefifo_Din( 63 downto  0) <= datacache_wb_data;
                writefifo_Din( 95 downto 64) <= std_logic_vector(datacache_wb_addr);
                writefifo_Din(103 downto 96) <= x"FF";
-               writefifo_Din(104)           <= '1';
                writefifo_Din(105)           <= '0';
                writefifo_Din(106)           <= '1';
-               writefifo_Din(107)           <= '0';
-            elsif (mem4_request = '1' and mem4_rnw = '0') then
-               writefifo_wr                 <= '1';
-               writefifo_Din( 63 downto  0) <= mem4_dataWrite;
-               writefifo_Din( 95 downto 64) <= std_logic_vector(mem4_address);
-               writefifo_Din(103 downto 96) <= mem4_writeMask;
-               writefifo_Din(104)           <= '1';
-               writefifo_Din(105)           <= '0';
-               writefifo_Din(106)           <= mem4_req64;
-               writefifo_Din(107)           <= '0';
-            elsif (mem4_request = '1' or datacache_request = '1') then
-               writefifo_wr                 <= '1';
-               writefifo_Din( 95 downto 64) <= std_logic_vector(mem4_address);
-               writefifo_Din(104)           <= '1';
+            elsif (datacache_request = '1') then
+               writefifo_Din( 95 downto 64) <= std_logic_vector(datacache_reqAddr(31 downto 4)) & "0000";
                writefifo_Din(105)           <= '1';
-               writefifo_Din(106)           <= mem4_req64;
-               writefifo_Din(107)           <= datacache_request;
-               if (datacache_request = '1') then
-                  writefifo_Din( 95 downto 64) <= std_logic_vector(datacache_reqAddr(31 downto 4)) & "0000";
-               end if;
-            elsif (mem1_request = '1' or instrcache_request = '1') then
-               writefifo_wr                 <= '1';
+               writefifo_Din(107)           <= '1';
+            elsif (mem1_request = '1' or instrcache_request = '1' or mem1_request_latched = '1') then
                writefifo_Din( 95 downto 64) <= "000" & std_logic_vector(mem1_address(28 downto 0));
                writefifo_Din(104)           <= '0';
                writefifo_Din(105)           <= '1';
                writefifo_Din(106)           <= '0';
-               writefifo_Din(107)           <= instrcache_request;
-               if (instrcache_request = '1') then
+               if (instrcache_request = '1' or (mem1_request = '0' and mem1_cache_latched = '1')) then
                   writefifo_Din( 95 downto 64) <= "000" & std_logic_vector(mem1_address(28 downto 5)) & "00000";
-               end if;  
-            elsif (mem1_request_latched = '1') then
-               mem1_request_latched         <= '0';
-               writefifo_wr                 <= '1';
-               writefifo_Din( 95 downto 64) <= "000" & std_logic_vector(mem1_address(28 downto 0));
-               writefifo_Din(104)           <= '0';
-               writefifo_Din(105)           <= '1';
-               writefifo_Din(106)           <= '0';
-               writefifo_Din(107)           <= mem1_cache_latched;
-               if (mem1_cache_latched = '1') then
-                  writefifo_Din( 95 downto 64) <= "000" & std_logic_vector(mem1_address(28 downto 5)) & "00000";
+                  writefifo_Din(107)           <= '1';
                end if;  
             end if;
             
@@ -1133,8 +1128,8 @@ begin
    fetchTLBMiss1  <= TLB_instrMapped1 and TLB_instrMiss1 and TLB_instrEna;
    fetchTLBMiss2  <= TLB_instrMapped2 and TLB_instrMiss2 and TLB_instrEna;
    
-   fetchFill1     <= fetchCache1 and (not instrcache_hit1) and not fetchTLBMiss1;
-   fetchFill2     <= fetchCache2 and (not instrcache_hit2) and not fetchTLBMiss2;
+   fetchFill1     <= fetchCache1 and not fetchTLBMiss1;
+   fetchFill2     <= fetchCache2 and not fetchTLBMiss2;
    
    fetchMem1      <= (not fetchCache1) and not fetchTLBMiss1;
    fetchMem2      <= (not fetchCache2) and not fetchTLBMiss2;
@@ -1160,6 +1155,9 @@ begin
                        '1' when (bit64region = '0' and privilegeMode = "10" and (FetchAddr2(31 downto 29) < 4)) else
                        '0';
 
+   instrcache_fill <= instrcache_fill_sel and stall1;
+   mem1_request    <= mem1_request_sel and stall1;
+
    TLB_instrMapped <= TLB_instrMapped2 when (FetchAddrSelect = '1') else TLB_instrMapped1;
                       
    TLB_instrEna <= '1' when (stall = 0 or TLB_ss_load = '1') else '0';
@@ -1169,13 +1167,13 @@ begin
    begin
       if (rising_edge(clk93)) then
       
-         instrcache_fill <= '0';
-         mem1_request    <= '0';
+         instrcache_fill_sel <= '0';
+         mem1_request_sel    <= '0';
          TLB_ss_load     <= '0';
          
          if (reset_93 = '1') then
                      
-            mem1_request   <= not TLB_instrMapped;
+            mem1_request_sel <= not TLB_instrMapped;
             TLB_ss_load    <= TLB_instrMapped;
             if (ss_in(16)(3) = '1') then
                mem1_address   <= unsigned(ss_in(5)(31 downto 0)); -- last was branch -> should be patched in the savestate already
@@ -1197,8 +1195,8 @@ begin
                fetchReady <= '0';
             end if;
             
-            cacheHitLast <= instrcache_hit;
-            if (useCached_data = '1' and cacheHitLast = '1' and stall(4 downto 1) > 0 and stall1 = '0') then
+            -- stall1 = 0 with useCached_data = 1 is only possible after a cache hit
+            if (useCached_data = '1' and stall(4 downto 1) > 0 and stall1 = '0') then
                useCached_data <= '0';
                opcode0        <= unsigned(instrcache_data);
             end if;
@@ -1223,9 +1221,9 @@ begin
                      mem1_address    <= TLB_instrAddrOutLookup;
                      useCached_data  <= TLB_instrUseCache;
                      if (TLB_instrUseCache = '1') then
-                        instrcache_fill <= '1';
+                        instrcache_fill_sel <= '1';
                      else
-                        mem1_request    <= '1';
+                        mem1_request_sel    <= '1';
                      end if;
                   end if;
                end if;
@@ -1246,15 +1244,22 @@ begin
                end if;
       
                if (FetchAddrSelect = '1') then
-                  instrcache_fill <= fetchFill2;
-                  mem1_request    <= fetchMem2;
                   stall1          <= fetchStall2;
                else
-                  instrcache_fill <= fetchFill1;
-                  mem1_request    <= fetchMem1;
                   stall1          <= fetchStall1;
                end if;
                
+            end if;
+            
+            -- kind of request for a new fetch, only used if stall1 is set by the fetch, so it doesn't have to check cache hit and stall
+            if (stall1 = '0') then
+               if (FetchAddrSelect = '1') then
+                  instrcache_fill_sel <= fetchFill2;
+                  mem1_request_sel    <= fetchMem2;
+               else
+                  instrcache_fill_sel <= fetchFill1;
+                  mem1_request_sel    <= fetchMem1;
+               end if;
             end if;
               
          end if;
@@ -1350,14 +1355,7 @@ begin
       
          error_instr  <= '0';
       
-         if (reset_93 = '1') then
-         
-            stall2           <= '0';
-            decodeNew        <= '0';
-            decode_irq       <= '0';
-            decodeBranchType <= BRANCH_OFF;
-            
-         elsif (ce_93 = '1') then
+         if (ce_93 = '1') then
          
             if (stall = 0) then
             
@@ -1423,6 +1421,7 @@ begin
                   decodeUseImmidateValue2 <= '0';
                   
                   -- adder is used for ADD, SUB and SLT
+                  decodeTrapImm           <= decOP(0) and (not decOP(5)); -- only used for REGIMM traps, must be 0 for SUB and TRAP with registers
                   decodeAluImm            <= '0';
                   decodeAluSub            <= '0';
                   decodeAluSigned         <= '0';
@@ -2240,6 +2239,16 @@ begin
             end if; -- stall
 
          end if; -- ce
+         
+         -- at the end, so registers that don't need a reset value don't depend on the reset
+         if (reset_93 = '1') then
+         
+            stall2           <= '0';
+            decodeNew        <= '0';
+            decode_irq       <= '0';
+            decodeBranchType <= BRANCH_OFF;
+            error_instr      <= '0';
+         end if;
       end if; -- clk
    end process;
    
@@ -2284,12 +2293,12 @@ begin
    
    -- overflow and trap checks
    calcCheck_add      <= decodeValue1 + decodeValue2;
-   calcCheck_sub      <= decodeValue1 - decodeValue2;
+   calcCheck_value2   <= unsigned(resize(signed(decodeImmData), 64)) when (decodeTrapImm = '1') else decodeValue2;
+   calcCheck_subLong  <= ('0' & decodeValue1) - ('0' & calcCheck_value2);
+   calcCheck_sub      <= calcCheck_subLong(63 downto 0);
    
-   calcResult_lesserSigned      <= '1' when (signed(decodeValue1) < signed(decodeValue2)) else '0'; 
-   calcResult_lesserUnsigned    <= '1' when (decodeValue1 < decodeValue2) else '0';    
-   calcResult_lesserIMMSigned   <= '1' when (signed(decodeValue1) < resize(signed(decodeImmData), 64)) else '0'; 
-   calcResult_lesserIMMUnsigned <= '1' when (decodeValue1 < unsigned(resize(signed(decodeImmData), 64))) else '0'; 
+   calcResult_lesserUnsigned    <= calcCheck_subLong(64);
+   calcResult_lesserSigned      <= calcCheck_subLong(64) xor decodeValue1(63) xor calcCheck_value2(63); 
    calcResult_equal             <= '1' when (signed(decodeValue1) = resize(signed(decodeImmData), 64)) else '0'; 
    
    ---------------------- Shifter ------------------
@@ -2374,12 +2383,15 @@ begin
                          '0';
 
    ---------------------- result muxing ------------------
+   hi_act <= hilo_newValue when (hi_write = '1') else hi;
+   lo_act <= hilo_newValue when (lo_write = '1') else lo;
+   
    -- adder result has the longest path and is only added in the last step
    resultDataMuxed <= calcResult_shiftL when (decodeResultMux = RESULTMUX_SHIFTLEFT)  else
                       calcResult_shiftR when (decodeResultMux = RESULTMUX_SHIFTRIGHT) else
                       PCnext            when (decodeResultMux = RESULTMUX_PC)         else
-                      HI                when (decodeResultMux = RESULTMUX_HI)         else
-                      LO                when (decodeResultMux = RESULTMUX_LO)         else
+                      hi_act            when (decodeResultMux = RESULTMUX_HI)         else
+                      lo_act            when (decodeResultMux = RESULTMUX_LO)         else
                       calcResult_and    when (decodeResultMux = RESULTMUX_AND)        else
                       calcResult_or     when (decodeResultMux = RESULTMUX_OR )        else
                       calcResult_xor    when (decodeResultMux = RESULTMUX_XOR)        else
@@ -2434,10 +2446,10 @@ begin
                      '1' when (decodeExcType = EXCTYPE_TRAPS1  and calcResult_lesserSigned = '1') else
                      '1' when (decodeExcType = EXCTYPE_TRAPE0  and cmpEqual = '0') else
                      '1' when (decodeExcType = EXCTYPE_TRAPE1  and cmpEqual = '1') else
-                     '1' when (decodeExcType = EXCTYPE_TRAPIU0 and calcResult_lesserIMMUnsigned   = '0') else
-                     '1' when (decodeExcType = EXCTYPE_TRAPIU1 and calcResult_lesserIMMUnsigned   = '1') else
-                     '1' when (decodeExcType = EXCTYPE_TRAPIS0 and calcResult_lesserIMMSigned     = '0') else
-                     '1' when (decodeExcType = EXCTYPE_TRAPIS1 and calcResult_lesserIMMSigned     = '1') else
+                     '1' when (decodeExcType = EXCTYPE_TRAPIU0 and calcResult_lesserUnsigned      = '0') else
+                     '1' when (decodeExcType = EXCTYPE_TRAPIU1 and calcResult_lesserUnsigned      = '1') else
+                     '1' when (decodeExcType = EXCTYPE_TRAPIS0 and calcResult_lesserSigned        = '0') else
+                     '1' when (decodeExcType = EXCTYPE_TRAPIS1 and calcResult_lesserSigned        = '1') else
                      '1' when (decodeExcType = EXCTYPE_TRAPIE0 and calcResult_equal               = '0') else
                      '1' when (decodeExcType = EXCTYPE_TRAPIE1 and calcResult_equal               = '1') else
                      '0';
@@ -2636,29 +2648,7 @@ begin
       
          DIVstart    <= '0';
       
-         if (reset_93 = '1') then
-         
-            stall3                        <= '0';
-            executeNew                    <= '0';
-            executeIgnoreNext             <= '0';
-            executeStallFromMEM           <= '0';
-
-            resultWriteEnable             <= '0';
-            executeBranchdelaySlot        <= '0';
-            executeMemWriteEnable         <= '0';
-            executeMemReadEnable          <= '0';
-            executeCOP0WriteEnable        <= '0';
-            executeICacheEnable           <= '0';
-            executeDCacheEnable           <= '0';
-            executeSetLL                  <= '0';
-            llBit                         <= '0';
-            hiloWait                      <= 0;
-            exceptionAllowDelay           <= '0';
-            
-            hi                            <= unsigned(ss_in(3)); -- (others => '0');
-            lo                            <= unsigned(ss_in(4)); -- (others => '0');
-            
-         elsif (ce_93 = '1') then
+         if (ce_93 = '1') then
             
             -- load delay block
             if (stall3) then
@@ -2685,6 +2675,13 @@ begin
                end if;
                
             end if;
+            
+            -- MTHI/MTLO: written one clock cycle later, so hi and lo don't depend on stall
+            hilo_newValue <= decodeValue1;
+            hi_write      <= '0';
+            lo_write      <= '0';
+            if (hi_write = '1') then hi <= hilo_newValue; end if;
+            if (lo_write = '1') then lo <= hilo_newValue; end if;
             
             -- mul/div calc/wait
             if (hiloWait > 0) then
@@ -2979,8 +2976,8 @@ begin
                         DIVstart    <= '1';
                      end if;
                      
-                     if (decodehiUpdate = '1') then hi <= decodeValue1; end if;
-                     if (decodeloUpdate = '1') then lo <= decodeValue1; end if;
+                     hi_write <= decodehiUpdate;
+                     lo_write <= decodeloUpdate;
                      
                      if ((EXEExceptionMem = '0' and decodeMemReadEnable = '1') or decodeCOP0ReadEnable = '1' or decodeCOP2ReadEnable = '1') then
                         stall3              <= '1';
@@ -3010,6 +3007,34 @@ begin
                
             end if;
 
+         end if; -- ce
+         
+         -- at the end, so registers that don't need a reset value don't depend on the reset
+         if (reset_93 = '1') then
+         
+            stall3                        <= '0';
+            executeNew                    <= '0';
+            executeIgnoreNext             <= '0';
+            executeStallFromMEM           <= '0';
+
+            resultWriteEnable             <= '0';
+            executeBranchdelaySlot        <= '0';
+            executeMemWriteEnable         <= '0';
+            executeMemReadEnable          <= '0';
+            executeCOP0WriteEnable        <= '0';
+            executeICacheEnable           <= '0';
+            executeDCacheEnable           <= '0';
+            executeSetLL                  <= '0';
+            llBit                         <= '0';
+            hiloWait                      <= 0;
+            exceptionAllowDelay           <= '0';
+            
+            hi_write                      <= '0';
+            lo_write                      <= '0';
+            hi                            <= unsigned(ss_in(3)); -- (others => '0');
+            lo                            <= unsigned(ss_in(4)); -- (others => '0');
+            execute_unstallFPUForward     <= '0';
+            DIVstart                      <= '0';
          end if;
          
       end if;
@@ -3268,16 +3293,7 @@ begin
          DATACACHEON_intern    <= DATACACHEON;
          DATACACHETLBON_intern <= DATACACHETLBON;
       
-         if (reset_93 = '1') then
-         
-            stall4                           <= '0';
-            writebackNew                     <= '0';
-            writebackStallFromMEM            <= '0';                  
-            writebackWriteEnable             <= '0';
-            cop1_stage4_writeEnable          <= '0';
-            COP2Latch                        <= (others => '0');
-            
-         elsif (ce_93 = '1') then
+         if (ce_93 = '1') then
          
             stall4                  <= stallNew4;    
             
@@ -3297,8 +3313,8 @@ begin
 -- synthesis translate_off
                   pcOld3                       <= pcOld2;
                   opcode3                      <= opcode2;
-                  hi_1                         <= hi;
-                  lo_1                         <= lo;
+                  hi_1                         <= hi_act;
+                  lo_1                         <= lo_act;
 -- synthesis translate_on
                
                   writebackTarget              <= resultTarget;
@@ -3438,6 +3454,18 @@ begin
 
          end if; -- ce
          
+         -- at the end, so registers that don't need a reset value don't depend on the reset
+         if (reset_93 = '1') then
+         
+            stall4                           <= '0';
+            writebackNew                     <= '0';
+            writebackStallFromMEM            <= '0';                  
+            writebackWriteEnable             <= '0';
+            cop1_stage4_writeEnable          <= '0';
+            COP2Latch                        <= (others => '0');
+            writeback_fifoStall              <= '0';
+         end if;
+         
 
       end if;
    end process;
@@ -3576,6 +3604,7 @@ begin
       exceptionNewPC          => exceptionNewPC,
       exceptionPCStore        => decodeValue1,
       exceptionFPU            => exceptionFPU,
+      exceptionFPUcause       => exceptionFPUcause,
       exceptionCode_1         => "0000", -- todo
       exceptionCode_3         => exceptionCode_3,
       exception_COP           => exception_COP,
@@ -3685,6 +3714,8 @@ begin
       fpuRegMode        => fpuRegMode,      
                                          
       command_ena       => FPU_command_ena,
+      command_sel       => decodeFPUCommandEnable,
+      transfer_sel      => decodeFPUTransferEnable,
       command_code      => opcode1,  
       command_op1       => decodeFPUValue1,  
       command_op2       => decodeFPUValue2,   
@@ -3699,6 +3730,7 @@ begin
       mul_result        => unsigned(mulResult),
       
       exceptionFPU      => exceptionFPU,
+      exceptionFPUcause => exceptionFPUcause,
       FPU_CF            => FPU_CF,
                                       
       FPUWriteTarget    => FPUWriteTarget,

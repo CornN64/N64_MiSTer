@@ -9,7 +9,7 @@ entity cpu_FPU_sqrt is
       clk               : in  std_logic;
       reset             : in  std_logic;
      
-      start             : in  std_logic;
+      calc              : in  std_logic; -- 1 from the clock cycle after start until done
       bit64             : in  std_logic;
       exp0              : in  std_logic;
       mant              : in  unsigned(51 downto 0);
@@ -46,7 +46,7 @@ begin
            
          else 
          
-            if (start = '1') then
+            if (calc = '0') then -- load in every clock cycle while not used
             
                remain     <= (others => '0');
                resultaccu <= to_unsigned(1, 57);
