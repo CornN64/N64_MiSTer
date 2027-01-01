@@ -10,7 +10,7 @@ Last updated: 2027-01-01
 
 | Use | File |
 |---|---|
-| Fastest version, recommended | `N64_small133_bal_s4.rbf` |
+| Fastest version, recommended | `N64_small133_place_s1.rbf` |
 | Same clocks, before the size reduction | `N64_cpu133_s4.rbf` |
 | CPU at 125 MHz | `N64_cpu125_r3_s1.rbf` |
 | CPU at its original clock, faster RSP and RDP | `N64_fast93_pipe.rbf` |
@@ -18,6 +18,10 @@ Last updated: 2027-01-01
 
 All versions faster than the original clocks run outside the timing limits that Quartus calculates.
 They were tested on one board only, and another board or a warmer room can give a different result.
+
+The project settings produce the recommended file (size setting, placement effort 4, seed 1). Quartus
+stores the build date in the core, so a build made on another day is not identical and its timing
+can differ by a few tenths of a ns.
 
 ## Overview
 
@@ -30,7 +34,7 @@ They were tested on one board only, and another board or a warmer room can give 
 | 4. Longer RDP pipeline | `N64_fast93_pipe` | 93.75 | 93.75 | 187.5 | | `a420159` |
 | 5. CPU at 125 MHz | `N64_cpu125_r*` | 93.75 | 125 | 187.5 | 39,858 | `7211d3b`, `772d497` |
 | 6. CPU at 133 MHz | `N64_cpu133_s*` | 100 | 133.33 | 200 | 39,389 | `8cb616d` |
-| 7. Smaller design | `N64_small133_*` | 100 | 133.33 | 200 | 33,386 | `15852c4` |
+| 7. Smaller design | `N64_small133_*` | 100 | 133.33 | 200 | 32,856 | `15852c4` |
 | 8. CPU path changes | `N64_small133b_*` | 100 | 133.33 | 200 | 33,618 | dropped |
 
 The FPGA has 41,910 ALMs. The SDRAM runs at the main clock with a shifted phase.
@@ -98,7 +102,7 @@ version before in simulation.
 | VI | 2,554 ALMs | 2,268 ALMs | tables moved to block RAM, one text generator for both overlays |
 | FPU | 3,528 ALUTs | 2,076 ALUTs | one unit for division and square root, shared adder, shifter and rounding |
 
-The instruction cache tags are also 2 bits shorter. The complete design went from 94 % to 80 % of
+The instruction cache tags are also 2 bits shorter. The complete design went from 94 % to 78 % of
 the FPGA. The main clock gained about 1 ns of timing margin, the CPU did not.
 
 ### 8. CPU path changes
