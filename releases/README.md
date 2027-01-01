@@ -30,7 +30,7 @@ They were tested on one board only, and another board or a warmer room can give 
 | 4. Longer RDP pipeline | `N64_fast93_pipe` | 93.75 | 93.75 | 187.5 | | `a420159` |
 | 5. CPU at 125 MHz | `N64_cpu125_r*` | 93.75 | 125 | 187.5 | 39,858 | `7211d3b`, `772d497` |
 | 6. CPU at 133 MHz | `N64_cpu133_s*` | 100 | 133.33 | 200 | 39,389 | `8cb616d` |
-| 7. Smaller design | `N64_small133_*` | 100 | 133.33 | 200 | 33,386 | next after `8cb616d` |
+| 7. Smaller design | `N64_small133_*` | 100 | 133.33 | 200 | 33,386 | `15852c4` |
 | 8. CPU path changes | `N64_small133b_*` | 100 | 133.33 | 200 | 33,618 | dropped |
 
 The FPGA has 41,910 ALMs. The SDRAM runs at the main clock with a shifted phase.
@@ -38,10 +38,11 @@ The FPGA has 41,910 ALMs. The SDRAM runs at the main clock with a shifted phase.
 ## File names
 
 - `r0` to `r3`: round of changes at 125 MHz.
-- `s0` to `s4`: fitter seed. Builds that differ only in the seed have the same logic but a different
+- `s0` to `s6`: fitter seed. Builds that differ only in the seed have the same logic but a different
   placement, so only their timing differs.
 - `bal`, `area`, `speed`: Quartus optimization technique (balanced, size or speed). Builds without
   one of these names use speed.
+- `place`: like `area`, but with the Quartus placement effort multiplier at 4 instead of 1.
 
 ## What changed in each step
 
@@ -137,6 +138,8 @@ better. Compare slack only between builds with the same clocks.
 | `N64_small133_bal_s4` | runs | -3.84 | -1.45 | -1.05 | +0.17 |
 | `N64_small133_area_s4` | runs | -3.66 | -1.58 | -1.81 | +0.13 |
 | `N64_small133_area_s1` | runs | -3.75 | -1.82 | -1.57 | +0.15 |
+| `N64_small133_place_s1` | runs | -3.47 | -1.89 | -2.20 | +0.14 |
+| `N64_small133_place_s6` | runs | -3.30 | -2.06 | -2.40 | +0.02 |
 | `N64_small133b_speed_s0` | not tested | -3.44 | -2.67 | -1.98 | +0.19 |
 | `N64_small133b_speed_s4` | not tested | -3.84 | -1.83 | -1.18 | +0.22 |
 
