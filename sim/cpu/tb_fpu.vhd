@@ -1,4 +1,5 @@
 -- runs the reference FPU and the changed FPU in lockstep with random numbers, all outputs that are in use must be identical in every clock cycle
+-- CVT.D of a double NAN never signals done, also in the reference: not reported
 library IEEE; use IEEE.std_logic_1164.all; use IEEE.numeric_std.all; use IEEE.math_real.all; use STD.textio.all;
 library old;
 entity tb_fpu is generic(SEED : integer := 1; OPS : integer := 4000); end;
@@ -24,43 +25,57 @@ begin
       if falling_edge(clk) and reset = '0' then
          b := cd(0) /= cd(1) or ex(0) /= ex(1) or cf(0) /= cf(1) or csr(0) /= csr(1) or we(0) /= we(1) or er(0) /= er(1) or td(0) /= td(1);
          if we(0) = '1' then wrs <= wrs + 1; b := b or wd(0) /= wd(1) or wt(0) /= wt(1) or wm(0) /= wm(1); end if;
-         if b then bad <= bad + 1; if bad < 3 then report "MISMATCH op " & integer'image(to_integer(code(25 downto 21))) & " " & integer'image(to_integer(code(5 downto 0))); end if; end if;
+         if b then bad <= bad + 1; if bad < 3 then report "MISMATCH op " & integer'image(to_integer(code(25 downto 21))) & " " & integer'image(to_integer(code(5 downto 0))) & " a " & to_hstring(a1) & " b " & to_hstring(a2) & " wd " & to_hstring(wd(0)) & " " & to_hstring(wd(1)) & " csr " & to_hstring(csr(0)) & " " & to_hstring(csr(1)) & " we " & to_string(we) & " cd " & to_string(cd) & " ex " & to_string(ex) & " " & integer'image(n); end if; end if;
       end if;
    end process;
    process
       variable s1 : positive := SEED * 31 + 1; variable s2 : positive := SEED * 37 + 2; variable r : real; variable l : line; variable f, k, w : integer;
       impure function rnd(n : integer) return integer is begin uniform(s1, s2, r); return integer(trunc(r * real(n))); end;
       impure function bits return unsigned is variable x : unsigned(63 downto 0); begin for i in 0 to 3 loop x(i * 16 + 15 downto i * 16) := to_unsigned(rnd(65536), 16); end loop; return x; end;
-      impure function num(d : std_logic) return unsigned is variable x : unsigned(63 downto 0) := bits; begin
+      variable last : unsigned(63 downto 0) := (others => '0');
+      impure function num(d : std_logic) return unsigned is variable x, m : unsigned(63 downto 0) := bits; variable k : integer; begin
+         m := bits;
+         case rnd(8) is when 0 => m := (others => '0'); when 1 => m := (others => '1'); when 2 => m := (others => '0'); m(rnd(52)) := '1'; when 3 => m := (others => '1'); m(rnd(52)) := '0';
+            when 4 => k := rnd(52); m(k downto 0) := (others => '0'); when 5 => k := rnd(52); m(k downto 0) := (others => '1'); when others => null; end case;
          if d = '1' then
-            case rnd(12) is when 0 => null; when 1 => x(62 downto 0) := (others => '0'); when 2 => x(62 downto 0) := 11x"7FF" & 52x"0"; when 3 => x(62 downto 52) := to_unsigned(rnd(2000) + 1, 11); when others => x(62 downto 52) := to_unsigned(1023 - 40 + rnd(80), 11); end case;
-            if rnd(4) = 0 then x(47 downto 0) := (others => '0'); end if;
+            x(51 downto 0) := m(51 downto 0);
+            case rnd(12) is when 0 => x(62 downto 52) := to_unsigned(rnd(4), 11); when 1 => x(62 downto 52) := to_unsigned(2043 + rnd(5), 11); when 2 => x(62 downto 52) := to_unsigned(rnd(2048), 11); when 3 => x(62 downto 52) := to_unsigned(1023 + 127 - 2 + rnd(5), 11); when 4 => x(62 downto 52) := to_unsigned(1023 - 127 - 2 + rnd(5), 11);
+               when 5 => x(62 downto 52) := to_unsigned(1020 + rnd(60), 11); when 6 => x(62 downto 52) := to_unsigned(1023 + 30 + rnd(3), 11); when 7 => x(62 downto 52) := to_unsigned(1023 + 51 + rnd(4), 11); when 8 => x(62 downto 52) := last(62 downto 52) + rnd(3) - 1; when 9 => x := last; x(63) := m(63); x(1 downto 0) := x(1 downto 0) + rnd(3); when 10 => x(62 downto 52) := 2046 - last(62 downto 52) + rnd(5) - 2; when others => x(62 downto 52) := to_unsigned(1023 - 3 + rnd(7), 11); end case;
+            if x(62 downto 52) = 0 and rnd(4) > 0 then x(51 downto 0) := (others => '0'); end if;
+            if x(62 downto 52) = 2047 and rnd(4) > 0 then x(51 downto 0) := (others => '0'); end if;
          else
-            case rnd(12) is when 0 => null; when 1 => x(30 downto 0) := (others => '0'); when 2 => x(30 downto 0) := 8x"FF" & 23x"0"; when 3 => x(30 downto 23) := to_unsigned(rnd(253) + 1, 8); when others => x(30 downto 23) := to_unsigned(127 - 20 + rnd(40), 8); end case;
-            if rnd(4) = 0 then x(18 downto 0) := (others => '0'); end if;
+            x(22 downto 0) := m(22 downto 0); if rnd(2) = 0 then x(63 downto 32) := (others => '0'); end if;
+            case rnd(12) is when 0 => x(30 downto 23) := to_unsigned(rnd(4), 8); when 1 => x(30 downto 23) := to_unsigned(251 + rnd(5), 8); when 2 => x(30 downto 23) := to_unsigned(rnd(256), 8);
+               when 3 | 4 => x(30 downto 23) := to_unsigned(125 + rnd(60), 8); when 5 => x(30 downto 23) := to_unsigned(127 + 30 + rnd(3), 8); when 6 => x(30 downto 23) := to_unsigned(127 + 51 + rnd(4), 8); when 7 | 8 => x(30 downto 23) := last(30 downto 23) + rnd(3) - 1; when 9 => x := last; x(63) := m(63); x(31) := m(31); x(1 downto 0) := x(1 downto 0) + rnd(3); when 10 => x(30 downto 23) := 254 - last(30 downto 23) + rnd(5) - 2; when others => x(30 downto 23) := to_unsigned(127 - 3 + rnd(7), 8); end case;
+            if x(30 downto 23) = 0 and rnd(4) > 0 then x(22 downto 0) := (others => '0'); end if;
+            if x(30 downto 23) = 255 and rnd(4) > 0 then x(22 downto 0) := (others => '0'); end if;
          end if;
-         if rnd(40) > 0 and x(62 downto 52) = 11x"7FF" and d = '1' and x(51 downto 0) /= 0 then x(62) := '0'; end if;
+         last := x; return x; end;
+      impure function int return unsigned is variable x : unsigned(63 downto 0) := bits; variable k : integer; begin
+         k := rnd(64); x := unsigned(shift_right(signed(x), k));
+         case rnd(8) is when 0 => x := (others => '0'); x(k) := '1'; when 1 => x := (others => '1'); x(k) := '0'; when 2 => x := (others => '0'); x(k downto 0) := (others => '1'); when 3 => x := (others => '1'); x(k downto 0) := (others => '0'); when 4 => x := to_unsigned(rnd(5), 64) - 2; when others => null; end case;
          return x; end;
+      impure function pick return integer is begin case rnd(12) is when 0 | 1 => return rnd(2); when 2 => return 2; when 3 => return 3; when 4 => return 4; when 5 => return 5 + rnd(3); when 6 | 7 => return 8 + rnd(8); when 8 => return 32 + rnd(8); when 9 => return 32 + rnd(2); when 10 => return 36 + rnd(2); when others => return 48 + rnd(16); end case; end;
    begin
       for i in 1 to 5 loop wait until rising_edge(clk); end loop; reset <= '0'; wait until rising_edge(clk);
       for i in 1 to OPS loop
          n <= n + 1; frm <= '0'; if rnd(2) = 0 then frm <= '1'; end if;
          if rnd(4) = 0 then -- transfer. CTC1 sets rounding mode and exception enables
             tc <= to_unsigned(rnd(9), 4); trd <= to_unsigned(rnd(32), 5); if rnd(3) = 0 then trd <= "11111"; end if;
-            tv <= bits; if rnd(3) > 0 then tv(17 downto 7) <= (others => '0'); end if; a1 <= bits; code <= unsigned'("0100010") & bits(24 downto 0); tena <= '1'; wait until rising_edge(clk); tena <= '0';
+            tv <= bits; if rnd(8) > 0 then tv(17 downto 12) <= (others => '0'); if rnd(4) > 0 then tv(11 downto 7) <= (others => '0'); end if; end if; a1 <= bits; code <= unsigned'("0100010") & bits(24 downto 0); tena <= '1'; wait until rising_edge(clk); tena <= '0';
             if rnd(2) = 0 then wait until rising_edge(clk); end if;
          else
-            case rnd(10) is when 0 to 2 => k := 3; when 3 | 4 => k := 4; when 5 => k := rnd(3); when 6 => k := 5 + rnd(3); when 7 => k := 8 + rnd(8); when 8 => k := 48 + rnd(16); when others => k := 32 + rnd(8); end case;
+            k := pick;
             f := 16 + rnd(2); if k = 32 or k = 33 then f := 16 + rnd(2) + 4 * rnd(2); end if;
             code <= to_unsigned(17, 6) & to_unsigned(f, 5) & to_unsigned(rnd(32768), 15) & to_unsigned(k, 6);
-            if f >= 20 then a1 <= bits; if rnd(2) = 0 then a1(63 downto 40) <= (others => '0'); end if; else a1 <= num(to_unsigned(f, 5)(0)); if k = 4 and rnd(6) > 0 then a1(63) <= '0'; a1(31) <= '0'; end if; end if; a2 <= num(to_unsigned(f, 5)(0));
+            if f >= 20 then a1 <= int; else a1 <= num(to_unsigned(f, 5)(0)); if k = 4 and rnd(6) > 0 then a1(63) <= '0'; a1(31) <= '0'; end if; end if; a2 <= num(to_unsigned(f, 5)(0));
             h(k) <= h(k) + 1; cena <= '1'; w := 0; wait until falling_edge(clk);
             if ex(0) = '1' then exc <= exc + 1; end if;
             if cd(0) = '1' then wait until rising_edge(clk); cena <= '0';
             else
                wait until rising_edge(clk); cena <= '0';
                loop wait until falling_edge(clk); w := w + 1; exit when cd(0) = '1' or w > 200; end loop;
-               if w > 200 then report "NOT DONE " & integer'image(k); end if;
+               if w > 200 and not (k = 33 and f = 17) then report "NOT DONE " & integer'image(k); end if;
                wait until rising_edge(clk);
             end if;
          end if;

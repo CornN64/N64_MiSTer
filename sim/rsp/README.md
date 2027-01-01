@@ -27,6 +27,8 @@ Default is `fast 1 15 4`. One simulator runs per shard, all in parallel. The las
 Other settings, as environment variables:
 - `RTL`: folder with the RSP to test, instead of `rtl/`
 - `REF`: commit to use as reference
+- `RELATED=1`: vector operands that are equal, negated or differ by 1, and more compare instructions
+- `NAME`: name of the build folder, needed to run several tests at the same time
 - `DBG=1`: also write register, memory and vector logs. Then run `python ../../dbg.py 0` in
   `build/<mode>` to show the first difference in shard 0.
 
@@ -35,6 +37,8 @@ Other settings, as environment variables:
 - Not covered: DMA while the RSP runs, save states, real microcode.
 - Programs that halt themselves with a write to SP_STATUS are compared without accumulators,
   flags and cycle count. The old core still partly executed the vector instruction after the halt.
+  The new core may execute one more store at such a halt, and the test then ends with `FAIL`
+  (for example `fast 6 20 4`). Registers and PC are the same.
 - The model describes the rules of this core, not of a real N64. For example, there is no
   extra cycle for a taken branch.
 - If the pairing or stall rules change, update `check.py`. Also check the multicycle path for

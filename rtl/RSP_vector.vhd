@@ -16,21 +16,53 @@ entity RSP_vector is
       clk1x                 : in  std_logic;
       
       CalcNew               : in  std_logic;
-      CalcType              : in  VECTOR_CALCTYPE;
       CalcSign1             : in  std_logic;
       CalcSign2             : in  std_logic;
       VectorValue1          : in  std_logic_vector(15 downto 0);
       VectorValue2          : in  std_logic_vector(15 downto 0);
-      MulAcc                : in  std_logic; -- accumulate the full accumulator
-      MulHigh               : in  std_logic; -- result shifted left by 16
-      MulLow                : in  std_logic; -- result shifted right by 16
+      destElement           : in  unsigned(2 downto 0);
+      
+      -- multiply and accumulate
       MulValue1             : in  signed(16 downto 0);
       MulValue2             : in  signed(17 downto 0);
-      element               : in  unsigned(3 downto 0);
-      destElement           : in  unsigned(2 downto 0);
+      MulHigh               : in  std_logic;                     -- result shifted left by 16
+      MulLow                : in  std_logic;                     -- result shifted right by 16
+      MulAcc                : in  std_logic;                     -- accumulate
+      MulRound              : in  std_logic;                     -- VMULF, VMULU
+      MulVMULQ              : in  std_logic;
+      MulVMACQ              : in  std_logic;
+      MulVRND               : in  std_logic;                     -- VRNDP, VRNDN
+      MulVRNDN              : in  std_logic;
       rdBit0                : in  std_logic;
-      outputSelect_in       : in  toutputSelect;
       storeMACHigh          : in  std_logic;
+      
+      -- other calculations
+      AddMode               : in  std_logic_vector(1 downto 0);  -- 00 = add, 01 = sub, 10 = VCL: depends on VCO, 11 = VCH/VCR: depends on signs
+      AddCarry              : in  std_logic;                     -- use VCO as carry, for AddMode 11: add one's complement(VCR)
+      AddFlags              : in  std_logic;                     -- VADDC, VSUBC: result to VCO
+      CalcSub               : in  std_logic;                     -- VSUBC
+      CalcCompare           : in  std_logic;                     -- VLT, VEQ, VNE, VGE
+      CompareEqual          : in  std_logic;                     -- VEQ, VNE
+      CompareInvert         : in  std_logic;                     -- VNE, VGE
+      CalcClip              : in  std_logic;                     -- VCL, VCH, VCR
+      CalcVCL               : in  std_logic;
+      CalcVCH               : in  std_logic;
+      CalcVMRG              : in  std_logic;
+      CalcVABS              : in  std_logic;
+      CalcSingle            : in  std_logic;                     -- writes only one element
+      LogicTable            : in  std_logic_vector(3 downto 0);  -- result for each combination of both operand bits
+      AccLowSelect          : in  std_logic_vector(1 downto 0);  -- 00 = mac, 01 = add/sub, 10 = logic/negate
+      AccLowWrite           : in  std_logic;
+      writeVCO              : in  std_logic;
+      
+      -- output, one clock cycle later
+      OutSelect             : in  std_logic_vector(1 downto 0);  -- 00 = low, 01 = mid, 10 = high, 11 = mpeg
+      OutZero               : in  std_logic;
+      OutSigned             : in  std_logic;                     -- clamp to signed value
+      OutClampMac           : in  std_logic;
+      OutClampAdd           : in  std_logic;
+      OutClampVMACU         : in  std_logic;
+      OutClampMPEG          : in  std_logic;
       
       set_vco               : in  std_logic;
       set_vcc               : in  std_logic;
@@ -67,31 +99,33 @@ architecture arch of RSP_vector is
    signal value_in1       : signed(16 downto 0);
    signal value_in2       : signed(16 downto 0);
    
-   signal value2Not       : std_logic_vector(15 downto 0);
-   
-   signal carry_vector    : signed(16 downto 0);
+   signal add_sub         : std_logic;
+   signal add_carryIn     : std_logic;
+   signal add_value2      : signed(16 downto 0);
+   signal add_sum         : signed(17 downto 0);
    signal add_result      : signed(16 downto 0);
-   signal sub_result      : signed(16 downto 0);
+   signal add_zero        : std_logic;
+   signal add_ones        : std_logic;
+   signal neg_carryIn     : std_logic;
+   signal neg_sum         : signed(17 downto 0);
+   signal neg_result      : signed(16 downto 0);
    
-   signal and_result      : unsigned(15 downto 0);
-   signal or_result       : unsigned(15 downto 0);
-   signal xor_result      : unsigned(15 downto 0);
-   
-   signal AddIsZero       : std_logic;
-   signal SubIsZero       : std_logic;
-   signal AgreaterB       : std_logic;
-   signal AequalB         : std_logic;
-   signal AlesserB        : std_logic;
-   signal AequalNotB      : std_logic;
+   signal compareTrue     : std_logic;
+   signal clipTrue        : std_logic;
+   signal pickValue1      : std_logic;
+   signal value1Zero      : std_logic;
+   signal selectNegate    : std_logic;
+   signal logicMux        : std_logic_vector(3 downto 0);
+   signal logic_result    : std_logic_vector(15 downto 0);
    
    signal mul_result      : signed(34 downto 0);
+   signal mul_sign32      : signed(63 downto 0);
    signal mulAddValue     : signed(47 downto 0);
-   signal mulShiftedRND   : std_logic;
-   signal mulIgnoreRND    : std_logic;
+   signal mulSelect       : std_logic_vector(1 downto 0);
    signal mulShifted      : signed(47 downto 0);
+   signal mpegPositive    : std_logic;
+   signal mpegNegative    : std_logic;
    signal mac_result      : signed(47 downto 0);
-   
-   signal mpeg_result     : signed(47 downto 0);
    
    -- regs
    signal acc             : signed(47 downto 0) := (others => '0');
@@ -105,12 +139,14 @@ architecture arch of RSP_vector is
    signal vcc_hi          : std_logic := '0';
    signal vce             : std_logic := '0';
    
-   signal outputSelect    : toutputSelect;
-   
-   signal add_carry       : std_logic := '0';
+   signal add_sign        : std_logic := '0';
    
    -- stage 4 
-   signal clamp_signbit   : std_logic;
+   signal acc_anyOne      : std_logic;
+   signal acc_allOnes     : std_logic;
+   signal outValue        : std_logic_vector(15 downto 0);
+   signal clampPos        : std_logic;
+   signal clampNeg        : std_logic;
   
    -- synthesis translate_off
    signal acc_1           : signed(47 downto 0) := (others => '0');
@@ -137,57 +173,109 @@ begin
    value_in1 <= resize(signed(VectorValue1), 17) when (CalcSign1 = '1') else '0' & signed(VectorValue1);
    value_in2 <= resize(signed(VectorValue2), 17) when (CalcSign2 = '1') else '0' & signed(VectorValue2);
    
-   value2Not <= not VectorValue2;
+   -- a single adder for add and sub, VCL/VCH/VCR only need one of them
+   add_sub     <= '0'                                       when (AddMode = "00") else
+                  '1'                                       when (AddMode = "01") else
+                  not vco_lo                                when (AddMode = "10") else
+                  not (VectorValue1(15) xor VectorValue2(15));
    
-   -- calc
-   carry_vector <= x"0000" & vco_lo when (CalcType = VCALC_VADD or CalcType = VCALC_VSUB) else 
-                   17x"00001"       when (CalcType = VCALC_VCR and xor_result(15) = '1') else
-                  (others => '0');
+   add_carryIn <= '1'                 when (AddMode = "11" and AddCarry = '1') else -- VCR
+                  add_sub xor vco_lo  when (AddCarry = '1') else
+                  add_sub;
    
-   add_result <= value_in1 + value_in2 + carry_vector;
-   sub_result <= value_in1 - value_in2 - carry_vector;
+   add_value2  <= value_in2 xor (0 to 16 => add_sub);
+   add_sum     <= (value_in1 & '1') + (add_value2 & add_carryIn);
+   add_result  <= add_sum(17 downto 1);
    
-   and_result <= unsigned(VectorValue1) and unsigned(VectorValue2);
-   or_result  <= unsigned(VectorValue1) or unsigned(VectorValue2);
-   xor_result <= unsigned(VectorValue1) xor unsigned(VectorValue2);
+   add_zero    <= '1' when (add_result(15 downto 0) = 0) else '0';
+   add_ones    <= '1' when (add_result(15 downto 0) = x"FFFF") else '0';
+   
+   -- negated value, one's complement for VCR
+   neg_carryIn <= not AddCarry;
+   neg_sum     <= ((not resize(signed(VectorValue2), 17)) & '1') + (16x"0" & neg_carryIn);
+   neg_result  <= neg_sum(17 downto 1);
+   
+   -- compares
+   compareTrue <= CompareInvert xor (add_zero and (not vco_hi)) when (CompareEqual = '1') else
+                  CompareInvert xor (add_result(16) or (add_zero and vco_lo and vco_hi));
+   
+   process (all)
+   begin
+      if (CalcVCL = '1' and vco_hi = '1') then
+         if (add_sub = '1') then clipTrue <= vcc_hi; else clipTrue <= vcc_lo; end if;
+      elsif (add_sub = '1') then
+         clipTrue <= not add_result(16);
+      elsif (CalcVCL = '1') then
+         if (vce = '1') then
+            clipTrue <= add_zero or (not add_result(16));
+         else
+            clipTrue <= add_zero and (not add_result(16));
+         end if;
+      else
+         clipTrue <= add_zero or add_result(16);
+      end if;
+   end process;
+   
+   -- selection between operand 1, operand 2 and logical operations
+   pickValue1   <= (CalcCompare and compareTrue) or (CalcClip and (not clipTrue)) or (CalcVMRG and vcc_lo);
+   value1Zero   <= '1' when (unsigned(VectorValue1) = 0) else '0';
+   selectNegate <= (CalcClip and clipTrue and (not add_sub)) or (CalcVABS and VectorValue1(15));
+   
+   process (all)
+   begin
+      logicMux <= LogicTable;
+      if (CalcCompare = '1' or CalcClip = '1' or CalcVMRG = '1') then
+         logicMux(2) <= pickValue1;
+         logicMux(1) <= not pickValue1;
+      end if;
+      if (CalcVABS = '1') then
+         logicMux(1) <= not value1Zero;
+      end if;
+      
+      for i in 0 to 15 loop
+         logic_result(i) <= logicMux(to_integer(unsigned'(VectorValue1(i) & VectorValue2(i))));
+      end loop;
+   end process;
    
    -- mul
    mul_result   <= MulValue1 * MulValue2;
    
-   mulAddValue  <= to_signed(16#8000#, 48)      when (CalcType = VCALC_VMULF or CalcType = VCALC_VMULU) else
-                   to_signed(16#1F0000#, 48)    when (CalcType = VCALC_VMULQ and mul_result < 0) else
-                   acc                          when (MulAcc = '1') else
-                   acc(47 downto 16) & x"0000"  when (CalcType = VCALC_VMACQ) else
-                   (others => '0');
-       
-   mulShiftedRND <= '1' when (CalcType = VCALC_VRNDP and acc(47) = '0' and rdBit0 = '1') else
-                    '1' when (CalcType = VCALC_VRNDN and acc(47) = '1' and rdBit0 = '1') else
-                    '0';
+   mulAddValue(47 downto 21) <= acc(47 downto 21) and (0 to 26 => MulAcc);
+   mulAddValue(20 downto 16) <= (acc(20 downto 16) and (0 to 4 => MulAcc)) or (0 to 4 => (MulVMULQ and mul_result(34)));
+   mulAddValue(15)           <= (acc(15) and MulAcc) or MulRound;
+   mulAddValue(14 downto  0) <= acc(14 downto 0) and (0 to 14 => MulAcc);
    
-   mulIgnoreRND  <= '1' when (CalcType = VCALC_VRNDP and acc(47) = '1') else
-                    '1' when (CalcType = VCALC_VRNDN and acc(47) = '0') else
-                    '0';
+   mulSelect    <= "00" when (MulVMACQ = '1') else
+                   "00" when (MulVRND = '1' and acc(47) /= MulVRNDN) else
+                   "11" when (MulVRND = '1' and rdBit0 = '1') else
+                   "11" when (MulHigh = '1') else
+                   "10" when (MulLow = '1') else
+                   "01";
    
-   mulShifted   <= mul_result(31 downto 0) & x"0000"      when (MulHigh = '1' or mulShiftedRND = '1') else
-                   resize(shift_right(mul_result,16), 48) when (MulLow = '1') else
-                   to_signed(16#200000#, 48)              when (CalcType = VCALC_VMACQ and acc < 0 and acc(21) = '0')                else
-                   to_signed(-16#200000#, 48)             when (CalcType = VCALC_VMACQ and acc(47 downto 16) > 32 and acc(21) = '0') else
-                   (others => '0')                        when (CalcType = VCALC_VMACQ or mulIgnoreRND = '1') else
-                   resize(mul_result, 48);
+   -- VMACQ: +-0x200000 when bit 21 isn't set
+   mpegPositive <= MulVMACQ and (not acc(21)) and acc(47);
+   mpegNegative <= '1' when (MulVMACQ = '1' and acc(21) = '0' and acc(47) = '0' and (acc_anyOne = '1' or acc(31 downto 22) /= 0)) else '0';
+   
+   mul_sign32   <= resize(mul_result, 64);
+   
+   process (all)
+   begin
+      for i in 0 to 47 loop
+         case (mulSelect) is
+            when "01"   => mulShifted(i) <= mul_sign32(i);
+            when "10"   => mulShifted(i) <= mul_sign32(i + 16);
+            when "11"   => if (i > 15) then mulShifted(i) <= mul_result(i - 16); else mulShifted(i) <= '0'; end if;
+            when others => 
+               mulShifted(i) <= '0';
+               if (i = 21) then mulShifted(i) <= mpegPositive or mpegNegative; end if;
+               if (i > 21) then mulShifted(i) <= mpegNegative;                 end if;
+         end case;
+      end loop;
+   end process;
                    
    mac_result   <= mulShifted + mulAddValue;
    
-   -- compares
-   AddIsZero  <= '1' when (add_result(15 downto 0) = 0) else '0';
-   SubIsZero  <= '1' when (sub_result = 0) else '0';
-   AgreaterB  <= not sub_result(16) and (not AequalB);
-   AequalB    <= SubIsZero;
-   AlesserB   <= sub_result(16) and (not AequalB);
-   AequalNotB <= '1' when (VectorValue1 = value2Not) else '0';
-   
    process (clk1x)
-      variable vcc_lo_calc : std_logic;
-      variable vcc_hi_calc : std_logic;
    begin
       if (rising_edge(clk1x)) then
       
@@ -206,269 +294,60 @@ begin
          if (set_vce = '1') then
             vce <= vce_in;
          end if; 
-
-         vcc_lo_calc := vcc_lo;
-         vcc_hi_calc := vcc_hi;
+         
+         -- sign of the result for clamping
+         add_sign <= add_result(16);
+         if (CalcVABS = '1') then
+            if (VectorValue1(15) = '1') then
+               add_sign <= neg_result(16);
+            else
+               add_sign <= VectorValue2(15) and (not value1Zero);
+            end if;
+         end if;
       
          if (CalcNew = '1') then
          
             writebackEna <= '1';
-            outputSelect <= outputSelect_in;
+            if (CalcSingle = '1' and destElement /= V_INDEX) then
+               writebackEna <= '0';
+            end if;
             
             if (storeMACHigh = '1') then
                acc(47 downto 16) <= mac_result(47 downto 16);
             end if;
-         
-            case (CalcType) is
-         
-               when VCALC_VMULF =>
-                  acc(15 downto 0) <= mac_result(15 downto 0);             
-                  
-               when VCALC_VMULU =>
+            
+            if (AccLowWrite = '1') then
+               if (AccLowSelect = "00") then
                   acc(15 downto 0) <= mac_result(15 downto 0);
-                  
-               when VCALC_VRNDP => 
-                  acc(15 downto 0) <= mac_result(15 downto 0);
-               
-               when VCALC_VMULQ => 
-                  acc(15 downto 0) <= x"0000";
-                  
-               when VCALC_VMUDL => 
-                  acc(15 downto 0) <= mac_result(15 downto 0);
-                  
-               when VCALC_VMUDM => 
-                  acc(15 downto 0) <= mac_result(15 downto 0);
-                  
-               when VCALC_VMUDN => 
-                  acc(15 downto 0) <= mac_result(15 downto 0);
-                  
-               when VCALC_VMUDH =>
-                  acc(15 downto 0) <= mac_result(15 downto 0);  
-
-               when VCALC_VMACF => 
-                  acc(15 downto 0) <= mac_result(15 downto 0);
-
-               when VCALC_VMACU => 
-                  acc(15 downto 0) <= mac_result(15 downto 0); 
-                  
-               when VCALC_VRNDN => 
-                  acc(15 downto 0) <= mac_result(15 downto 0); 
-                  
-               when VCALC_VMACQ => 
-                  --acc(47 downto 16) <= mac_result(47 downto 16);
-                  
-               when VCALC_VMADL => 
-                  acc(15 downto 0) <= mac_result(15 downto 0);     
-
-               when VCALC_VMADM => 
-                  acc(15 downto 0) <= mac_result(15 downto 0);                   
-                  
-               when VCALC_VMADN =>
-                  acc(15 downto 0) <= mac_result(15 downto 0);
-
-               when VCALC_VMADH => 
-                  acc(15 downto 0) <= mac_result(15 downto 0);                
-                  
-               when VCALC_VADD =>
+               elsif (AccLowSelect(0) = '1') then
                   acc(15 downto 0) <= add_result(15 downto 0);
-                  vco_lo           <= '0';
-                  vco_hi           <= '0';
-                  add_carry        <= add_result(16);               
-                  
-               when VCALC_VSUB =>
-                  acc(15 downto 0) <= sub_result(15 downto 0);
-                  vco_lo           <= '0';
-                  vco_hi           <= '0';
-                  add_carry        <= sub_result(16);
-         
-               when VCALC_VABS =>
-                  if (signed(VectorValue1) < 0) then
-                     acc(15 downto 0) <= -signed(VectorValue2);
-                     if (VectorValue2 = x"8000") then
-                        outputSelect     <= CLAMP_ADDSUB;
-                        add_carry        <= '0';
-                     end if;
-                  elsif (signed(VectorValue1) > 0) then
-                     acc(15 downto 0) <= signed(VectorValue2);
-                  else
-                     acc(15 downto 0) <= (others => '0');
-                  end if;
- 
-               when VCALC_VADDC =>
-                  acc(15 downto 0) <= add_result(15 downto 0);
-                  vco_lo           <= add_result(16); 
-                  vco_hi           <= '0';
-                  
-               when VCALC_VSUBC =>
-                  acc(15 downto 0) <= sub_result(15 downto 0);
-                  vco_lo           <= sub_result(16);
-                  vco_hi           <= not SubIsZero;
-                  
-               when VCALC_VSAR => null;
-                  
-               when VCALC_VLT =>  
-                  vco_lo         <= '0';
-                  vco_hi         <= '0';
-                  vcc_hi         <= '0';
-                  if (AlesserB = '1' or (AequalB = '1' and vco_lo = '1' and vco_hi = '1')) then 
-                     acc(15 downto 0) <= signed(VectorValue1);
-                     vcc_lo           <= '1';
-                  else
-                     acc(15 downto 0) <= signed(VectorValue2);
-                     vcc_lo           <= '0';
-                  end if;
-               
-               when VCALC_VEQ =>   
-                  vco_lo         <= '0';
-                  vco_hi         <= '0';
-                  vcc_hi         <= '0';
-                  if (vco_hi = '0' and AequalB = '1') then 
-                     acc(15 downto 0) <= signed(VectorValue1);
-                     vcc_lo           <= '1';
-                  else
-                     acc(15 downto 0) <= signed(VectorValue2);
-                     vcc_lo           <= '0';
-                  end if;
-               
-               when VCALC_VNE => 
-                  vco_lo         <= '0';
-                  vco_hi         <= '0';
-                  vcc_hi         <= '0';
-                  if (vco_hi = '1' or AequalB = '0') then 
-                     acc(15 downto 0) <= signed(VectorValue1);
-                     vcc_lo           <= '1';
-                  else
-                     acc(15 downto 0) <= signed(VectorValue2);
-                     vcc_lo           <= '0';
-                  end if;
-               
-               when VCALC_VGE => 
-                  vco_lo         <= '0';
-                  vco_hi         <= '0';
-                  vcc_hi         <= '0';
-                  if (AgreaterB = '1' or (AequalB = '1' and (vco_lo = '0' or vco_hi = '0'))) then 
-                     acc(15 downto 0) <= signed(VectorValue1);
-                     vcc_lo           <= '1';
-                  else
-                     acc(15 downto 0) <= signed(VectorValue2);
-                     vcc_lo           <= '0';
-                  end if;
-               
-               when VCALC_VCL =>  
-                  vco_lo           <= '0';
-                  vco_hi           <= '0';
-                  vce              <= '0';
-                  acc(15 downto 0) <= signed(VectorValue1); -- default, maybe overwritten
-                  if (vco_lo = '1') then
-                     if (vco_hi = '0') then
-                        if (vce = '1') then
-                           vcc_lo_calc := AddIsZero or (not add_result(16));
-                        else
-                           vcc_lo_calc := AddIsZero and (not add_result(16));
-                        end if;
-                     end if;
-                     vcc_lo <= vcc_lo_calc;
-                     if (vcc_lo_calc = '1') then
-                        acc(15 downto 0) <= -signed(VectorValue2);
-                     end if;
-                  else
-                     if (vco_hi = '0') then
-                        vcc_hi_calc := not sub_result(16);
-                     end if;
-                     vcc_hi <= vcc_hi_calc;
-                     if (vcc_hi_calc = '1') then
-                        acc(15 downto 0) <= signed(VectorValue2);
-                     end if;
-                  end if;
-               
-               when VCALC_VCH => 
-                  vco_lo           <= '0';
-                  vco_hi           <= '0';
-                  vcc_lo           <= '0';
-                  vcc_hi           <= '0';
-                  vce              <= '0';
-                  acc(15 downto 0) <= signed(VectorValue1); -- default, maybe overwritten
-                  if (xor_result(15) = '1') then
-                     if (add_result(16) = '1' or AddIsZero = '1') then
-                        vcc_lo <= '1';
-                        acc(15 downto 0) <= -signed(VectorValue2);
-                     end if;
-                     vcc_hi <= VectorValue2(15);
-                     vco_lo <= '1';
-                     vco_hi <= (add_result(16) or (not AddIsZero)) and (not AequalNotB);
-                     if (add_result(15 downto 0) = x"FFFF") then
-                        vce <= '1';
-                     end if;
-                  else
-                     if (sub_result(16) = '0' or subIsZero = '1') then
-                        vcc_hi <= '1';
-                        acc(15 downto 0) <= signed(VectorValue2);
-                     end if;
-                     vcc_lo <= VectorValue2(15);
-                     vco_hi <= (not subIsZero) and (not AequalNotB);
-                  end if;
-               
-               when VCALC_VCR => 
-                  vco_lo           <= '0';
-                  vco_hi           <= '0';
-                  vcc_lo           <= '0';
-                  vcc_hi           <= '0';
-                  vce              <= '0';
-                  acc(15 downto 0) <= signed(VectorValue1); -- default, maybe overwritten
-                  if (xor_result(15) = '1') then
-                     if (add_result(16) = '1' or AddIsZero = '1') then
-                        vcc_lo <= '1';
-                        acc(15 downto 0) <= signed(value2Not);
-                     end if;
-                     vcc_hi <= VectorValue2(15);
-                  else
-                     if (sub_result(16) = '0' or subIsZero = '1') then
-                        vcc_hi <= '1';
-                        acc(15 downto 0) <= signed(VectorValue2);
-                     end if;
-                     vcc_lo <= VectorValue2(15);
-                  end if;
-               
-               when VCALC_VMRG => 
-                  vco_lo         <= '0';
-                  vco_hi         <= '0';
-                  if (vcc_lo = '1') then 
-                     acc(15 downto 0) <= signed(VectorValue1);
-                  else
-                     acc(15 downto 0) <= signed(VectorValue2);
-                  end if;
-                  
-               when VCALC_VAND =>
-                  acc(15 downto 0)  <= signed(and_result);
-               
-               when VCALC_VNAND =>
-                  acc(15 downto 0)  <= not signed(and_result);
-               
-               when VCALC_VOR =>
-
-                  acc(15 downto 0)  <= signed(or_result);
-               
-               when VCALC_VNOR =>
-                  acc(15 downto 0)  <= not signed(or_result);
-               
-               when VCALC_VXOR =>
-                  acc(15 downto 0)  <= signed(xor_result);
-               
-               when VCALC_VNXOR =>
-                  acc(15 downto 0)  <= not signed(xor_result);
-                  
-               when VCALC_VMOV | VCALC_VRCP | VCALC_VRCPL | VCALC_VRCPH | VCALC_VSRQ | VCALC_VSRQL | VCALC_VRSQH =>
-                  if (destElement /= V_INDEX) then
-                     writebackEna     <= '0';
-                  end if;
-                  acc(15 downto 0) <= signed(VectorValue2);
-                  
-               when VCALC_VZERO =>
-                  acc(15 downto 0) <= add_result(15 downto 0);
-                  
-               when others => null;
-         
-            end case;
+               elsif (selectNegate = '1') then
+                  acc(15 downto 0) <= neg_result(15 downto 0);
+               else
+                  acc(15 downto 0) <= signed(logic_result);
+               end if;
+            end if;
+            
+            if (writeVCO = '1') then
+               vco_lo <= (AddFlags and add_result(16)) or (CalcVCH and (not add_sub));
+               vco_hi <= (CalcSub or (CalcVCH and (add_sub or (not add_ones)))) and (not add_zero);
+            end if;
+            
+            if (CalcCompare = '1') then
+               vcc_lo <= compareTrue;
+               vcc_hi <= '0';
+            end if;
+            
+            if (CalcClip = '1') then
+               if (add_sub = '0') then
+                  vcc_lo <= clipTrue;
+                  if (CalcVCL = '0') then vcc_hi <= VectorValue2(15); end if;
+               else
+                  vcc_hi <= clipTrue;
+                  if (CalcVCL = '0') then vcc_lo <= VectorValue2(15); end if;
+               end if;
+               vce <= CalcVCH and (not add_sub) and add_ones;
+            end if;
          
          end if;
          
@@ -480,63 +359,25 @@ begin
 --############################### stage 4
 --##############################################################
    
-   clamp_signbit <= '1' when (outputSelect = CLAMP_SIGNED) else '0';
+   acc_anyOne  <= '1' when (acc(46 downto 32) /= 0) else '0';
+   acc_allOnes <= '1' when (acc(46 downto 32) = 15x"7FFF") else '0';
    
-   process (all)
-   begin
-      
-      case (outputSelect) is
-      
-         when OUTPUT_ZERO => writebackData <= (others => '0');
-         when OUTPUT_ACCL => writebackData <= std_logic_vector(acc_l);
-         when OUTPUT_ACCM => writebackData <= std_logic_vector(acc_m);
-         when OUTPUT_ACCH => writebackData <= std_logic_vector(acc_h);
-         
-         when CLAMP_SIGNED | CLAMP_UNSIGNED => 
-            if    (acc_h < 0  and acc_h /= x"FFFF") then writebackData <= clamp_signbit & 15X"0";
-            elsif (acc_h < 0  and acc_m >= 0)       then writebackData <= clamp_signbit & 15X"0";
-            elsif (acc_h >= 0 and acc_h /= 0)       then writebackData <= (not clamp_signbit) & 15X"7FFF";
-            elsif (acc_h >= 0 and acc_m < 0)        then writebackData <= (not clamp_signbit) & 15X"7FFF";
-            elsif (outputSelect = CLAMP_SIGNED)     then writebackData <= std_logic_vector(acc_m); 
-            else                                         writebackData <= std_logic_vector(acc_l); 
-            end if;
-            
-         when CLAMP_VMACU =>
-            if    (acc_h < 0)                       then writebackData <= x"0000";
-            elsif (acc_h /= 0 or acc_m < 0)         then writebackData <= x"FFFF";
-            else                                         writebackData <= std_logic_vector(acc_m); 
-            end if;
-            
-         when CLAMP_MPEG =>
-            if (acc(47 downto 17) > 32767) then
-               writebackData <= x"7FF0";
-            elsif (acc(47 downto 17) < -32768) then
-               writebackData <= x"8000";
-            else
-               writebackData <= std_logic_vector(acc(32 downto 21)) & x"0";
-            end if;
-            
-         when CLAMP_RND =>
-            if (acc(47 downto 16) > 16#7FFF#) then
-               writebackData <= x"7FFF";
-            elsif (acc(47 downto 16) < -32768) then
-               writebackData <= x"8000";
-            else
-               writebackData <= std_logic_vector(acc(31 downto 16));
-            end if;
-            
-         when CLAMP_ADDSUB =>
-            if (add_carry = '0' and acc_l(15) = '1') then
-               writebackData <= x"7FFF";
-            elsif (add_carry = '1' and acc_l(15) = '0') then
-               writebackData <= x"8000";
-            else
-               writebackData <= std_logic_vector(acc_l);
-            end if;
-            
-      end case;
-      
-   end process;
+   clampPos <= (OutClampMac and (not acc(47)) and (acc_anyOne or (acc(31) and (not OutClampMPEG)))) or
+               (OutClampAdd and (not add_sign) and acc(15));
+   
+   clampNeg <= (OutClampMac and acc(47) and (OutClampVMACU or (not acc_allOnes) or ((not acc(31)) and (not OutClampMPEG)))) or
+               (OutClampAdd and add_sign and (not acc(15))) or
+               OutZero;
+   
+   with OutSelect select outValue <=
+      std_logic_vector(acc_l)                       when "00",
+      std_logic_vector(acc_m)                       when "01",
+      std_logic_vector(acc_h)                       when "10",
+      std_logic_vector(acc(32 downto 21)) & x"0"    when others;
+   
+   writebackData(15)           <= (not OutSigned) when (clampPos = '1') else OutSigned when (clampNeg = '1') else outValue(15);
+   writebackData(14 downto 4)  <= (outValue(14 downto 4) or (0 to 10 => clampPos)) and (0 to 10 => (not clampNeg));
+   writebackData( 3 downto 0)  <= (outValue( 3 downto 0) or (0 to 3 => (clampPos and (not OutClampMPEG)))) and (0 to 3 => (not clampNeg));
    
 --##############################################################
 --############################### export

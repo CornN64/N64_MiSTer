@@ -16,8 +16,8 @@ not in `/c/intelFPGA/20.1/modelsim_ase/win32aloem`. The last line is `PASS` or `
 | `rdp_textile/run.sh` | texture coordinate clamp, wrap and mirror (`RDP_TexTile`), only for versions with the same latency |
 
 `cpu` and `rdp_textile` expect identical behavior in every cycle. A change that adds or removes
-latency will fail them. `RDP_TexTile` now has one more pipeline stage than the default reference,
-so use `rdp/run.sh` for the current code. To compare against a later version, set `REF` to its commit. To test
+latency will fail them. `RDP_TexTile` now has other ports and more pipeline stages than the default
+reference, so `rdp_textile/run.sh` does not work with it. Use `rdp/run.sh` for the current code. To compare against a later version, set `REF` to its commit. To test
 another copy of the sources, set `RTL` to its folder.
 
 The CPU test uses random opcodes and memory that returns new random data for every read. It covers
@@ -39,6 +39,9 @@ with memories of random latency. It compares the order and content of all writes
 different result. The test leaves out settings with a result that depends on the latency in the
 reference too: palette together with YUV or 32 bit textures, random dither and noise (the random number is constant), the combined color as input
 where there is no previous cycle, and texture loads while the field scissor is on.
+
+`LOD=1 rdp/run.sh` uses moderate texture slopes and also compares the level of detail. `TLUT=1 rdp/run.sh`
+draws mostly with a palette, often with different palettes in both cycles.
 
 `FIELDLOAD=1 rdp/run.sh` checks that texture loads ignore the field scissor.
 

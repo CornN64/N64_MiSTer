@@ -20,10 +20,6 @@ package pRDP is
       DXHDy          : signed(29 downto 0);
       XM             : signed(31 downto 0);
       DXMDy          : signed(29 downto 0);
-      shade_Color_R  : signed(31 downto 0);
-      shade_Color_G  : signed(31 downto 0);
-      shade_Color_B  : signed(31 downto 0);
-      shade_Color_A  : signed(31 downto 0);
       shade_DrDx     : signed(31 downto 0);
       shade_DgDx     : signed(31 downto 0);
       shade_DbDx     : signed(31 downto 0);
@@ -36,9 +32,6 @@ package pRDP is
       shade_DgDy     : signed(31 downto 0);
       shade_DbDy     : signed(31 downto 0);
       shade_DaDy     : signed(31 downto 0);
-      tex_Texture_S  : signed(31 downto 0);
-      tex_Texture_T  : signed(31 downto 0);
-      tex_Texture_W  : signed(31 downto 0);
       tex_DsDx       : signed(31 downto 0);
       tex_DtDx       : signed(31 downto 0);
       tex_DwDx       : signed(31 downto 0);
@@ -48,7 +41,6 @@ package pRDP is
       tex_DsDy       : signed(31 downto 0);
       tex_DtDy       : signed(31 downto 0);
       tex_DwDy       : signed(31 downto 0);
-      zBuffer_Z      : signed(31 downto 0);
       zBuffer_DzDx   : signed(31 downto 0);
       zBuffer_DzDe   : signed(31 downto 0);
       zBuffer_DzDy   : signed(31 downto 0);
@@ -61,6 +53,18 @@ package pRDP is
       tile           => (others => '0'),
       others => (others => '0')
    );  
+   
+   -- start values of color, texture coordinates and Z, written directly to the accumulators in RDP_raster
+   type tpolyInit is record
+      clear    : std_logic;
+      weRGBA_H : std_logic;
+      weRGBA_L : std_logic;
+      weST_H   : std_logic;
+      weW_H    : std_logic;
+      weSTW_L  : std_logic;
+      weZ      : std_logic;
+      data     : unsigned(63 downto 0);
+   end record;
    
    type tsettings_KEYRGB is record
       center_R  : unsigned(7 downto 0);

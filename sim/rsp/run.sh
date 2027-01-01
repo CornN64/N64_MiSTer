@@ -3,7 +3,7 @@
 # usage: run.sh [fast|real|x] [seed] [programs per shard] [shards]     see README.md
 set -e
 MODE=${1:-fast}; SEED=${2:-1}; N=${3:-15}; NS=${4:-4}
-HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd); ROOT=${ROOT:-$(cd "$HERE/../.." && pwd)}
 RTL=${RTL:-$ROOT/rtl}          # RSP under test
 REF=${REF:-5725381}            # commit with the single issue reference RSP
 export PATH="${MODELSIM:-/c/intelFPGA/20.1/modelsim_ase/win32aloem}:$PATH"
@@ -14,7 +14,7 @@ case $MODE in
   *) echo "unknown mode $MODE"; exit 2;;
 esac
 
-B="$HERE/build/$MODE"; rm -rf "$B"; mkdir -p "$B/old" "$B/src_old" "$B/src_new" "$B/rtl"; cd "$B"
+B="$HERE/build/${NAME:-$MODE}"; rm -rf "$B"; mkdir -p "$B/old" "$B/src_old" "$B/src_new" "$B/rtl"; cd "$B"
 git -C "$ROOT" archive "$REF" rtl | tar -x -C old
 cp "$RTL"/*.vhd rtl/
 # switch off the trace export of the RSP, it is not used here
@@ -27,11 +27,11 @@ F="../../fast"; V="vcom -quiet -2008"; O=old/rtl
 vlib mem >/dev/null; vlib old_lib >/dev/null; vlib work >/dev/null; vmap old old_lib >/dev/null
 if [ $MODE = real ]; then
   $V rtl/functions.vhd rtl/dpram.vhd
-  $V -work mem rtl/functions.vhd rtl/RamMLAB.vhd rtl/SyncFifoFallThrough.vhd
+  $V -work mem rtl/functions.vhd rtl/RamMLAB.vhd rtl/RamMLAB_be.vhd rtl/SyncFifoFallThrough.vhd
   $V -work old $O/functions.vhd $O/dpram.vhd
 else
   $V rtl/functions.vhd $F/ram.vhd
-  $V -work mem rtl/functions.vhd $F/$MLAB.vhd rtl/SyncFifoFallThrough.vhd
+  $V -work mem rtl/functions.vhd $F/$MLAB.vhd $F/RamMLAB_be.vhd rtl/SyncFifoFallThrough.vhd
   $V -work old $O/functions.vhd $F/ram.vhd $F/dif.vhd
 fi
 $V -work old $O/RSP_package.vhd $O/RSP_divtable.vhd $O/RSP_divsqrt.vhd $O/RSP_vector.vhd src_old/RSP_core.vhd src_old/RSP.vhd

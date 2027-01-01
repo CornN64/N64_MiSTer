@@ -47,13 +47,11 @@ architecture arch of VI_filter is
    type t_dedithercolor is array(0 to 7) of tcolor;
    signal dedithercolor    : t_dedithercolor := (others => (others => (others => '0')));
 
-   type t_deditheradd is array(0 to 2) of integer range -8 to +8;
+   type t_deditheradd is array(0 to 2) of signed(4 downto 0); -- -8..8
    signal dedither_new     : t_deditheradd;
-   signal dedither_add     : t_deditheradd := (others => 0);
+   signal dedither_add     : t_deditheradd := (others => (others => '0'));
    
-   type t_dedither_result is array(0 to 2) of integer range -8 to 263;
-   signal dedither_result  : t_dedither_result;
-   signal dedither_clamp   : t_dedither_result;
+   signal dedither_result  : tcolor;
    
    signal dedither_out     : tcolor := (others => (others => '0'));
    
@@ -71,9 +69,11 @@ architecture arch of VI_filter is
    
    type tdiff_mul is array(0 to 2) of signed(12 downto 0);      
    signal diff_mul         : tdiff_mul := (others => (others => '0'));
-   signal diff_add4        : tdiff_mul := (others => (others => '0'));
    
    signal AA_result        : tcolor := (others => (others => '0'));
+   
+   -- divot
+   signal divot_less       : std_logic_vector(0 to 2) := (others => '0'); -- stage 3 < stage 2
    
    -- pipelining
    signal stageS_ena       : std_logic := '0';
@@ -104,7 +104,7 @@ architecture arch of VI_filter is
    signal stage3_Pix       : tfetchelement := (others => (others => '0'));
    
    -- 3 additions are faster than the way to a DSP block and back
-   function mulSmall(value : signed(9 downto 0); factor : unsigned(2 downto 0)) return signed is
+   function mulSmall(value : signed(9 downto 0); factor : unsigned(2 downto 0); offset : signed(12 downto 0) := (others => '0')) return signed is
       variable part0 : signed(12 downto 0) := (others => '0');
       variable part1 : signed(12 downto 0) := (others => '0');
       variable part2 : signed(12 downto 0) := (others => '0');
@@ -112,8 +112,24 @@ architecture arch of VI_filter is
       if (factor(0) = '1') then part0 := resize(value, 13); end if;
       if (factor(1) = '1') then part1 := resize(value & '0', 13); end if;
       if (factor(2) = '1') then part2 := resize(value & "00", 13); end if;
-      return part0 + part1 + part2;
+      return (part0 + part1) + (part2 + offset);
    end function;
+   
+   -- number of bits that are set
+   type tbitcount is array(0 to 63) of unsigned(2 downto 0);
+   function init_bitcount return tbitcount is
+      variable result : tbitcount := (others => (others => '0'));
+      variable bits   : unsigned(5 downto 0);
+   begin
+      for i in 0 to 63 loop
+         bits := to_unsigned(i, 6);
+         for b in 0 to 5 loop
+            if (bits(b) = '1') then result(i) := result(i) + 1; end if;
+         end loop;
+      end loop;
+      return result;
+   end function;
+   constant BITCOUNT : tbitcount := init_bitcount;
    
 begin 
 
@@ -131,7 +147,9 @@ begin
 
    -- dedither
    process(all)
-      variable dither_calc : integer range -8 to +8;
+      variable more        : unsigned(7 downto 0);
+      variable notless     : unsigned(7 downto 0);
+      variable dither_last : signed(4 downto 0);
    begin
       
       for i in 0 to 7 loop
@@ -141,24 +159,20 @@ begin
       end loop;
 
       for c in 0 to 2 loop
-         dither_calc := 0;
+         -- +1 for each larger and -1 for each smaller pixel = larger + not smaller - 8
+         more    := (others => '0');
+         notless := (others => '1');
          for i in 0 to 7 loop
-            if (dedithercolor(i)(c)(7 downto 3) > mid_color(c)(7 downto 3)) then
-               dither_calc := dither_calc + 1;
-            elsif (dedithercolor(i)(c)(7 downto 3) < mid_color(c)(7 downto 3)) then
-               dither_calc := dither_calc - 1;
-            end if;
+            if (dedithercolor(i)(c)(7 downto 3) > mid_color(c)(7 downto 3)) then more(i)    := '1'; end if;
+            if (dedithercolor(i)(c)(7 downto 3) < mid_color(c)(7 downto 3)) then notless(i) := '0'; end if;
          end loop;
-         dedither_new(c) <= dither_calc;
+         dither_last := signed(resize(BITCOUNT(to_integer("00" & more(7 downto 6) & notless(7 downto 6))), 5)) - 8;
+         dedither_new(c) <= signed(resize(BITCOUNT(to_integer(more(5 downto 0))), 5)) + signed(resize(BITCOUNT(to_integer(notless(5 downto 0))), 5)) + dither_last;
       end loop;
       
       for c in 0 to 2 loop
-         dedither_result(c) <= to_integer(mid_color_0(c)) + dedither_add(c);
-         if (dedither_result(c) > 255) then
-            dedither_clamp(c) <= 255;
-         else
-            dedither_clamp(c) <= dedither_result(c);
-         end if;
+         -- no clamping: there are no larger pixels if the upper 5 bits are all 1 and no smaller pixels if they are all 0
+         dedither_result(c) <= mid_color_0(c) + unsigned(resize(signed'("" & '0') + dedither_add(c), 8));
       end loop;
       
    end process;
@@ -181,11 +195,10 @@ begin
          
          pendiff(i) <= ("00" & signed(penmin_1(i))) + ("00" & signed(penmax_1(i))) - ('0' & signed(mid_color_1(i)) & '0');
          
-         diff_mul(i) <= mulSmall(pendiff(i), inv_c);
+         -- mid_color + (pendiff * inv_c + 4) / 8, everything added in units of 1/8
+         diff_mul(i) <= mulSmall(pendiff(i), inv_c, "00" & signed(mid_color_1(i)) & "100");
          
-         diff_add4(i) <= diff_mul(i) + 4;
-         
-         AA_result(i) <= mid_color_1(i) + unsigned(diff_add4(i)(10 downto 3));
+         AA_result(i) <= unsigned(diff_mul(i)(10 downto 3));
 
       end loop;
 
@@ -199,6 +212,9 @@ begin
       variable color_1 : tcolor;
       variable color_2 : tcolor;
       variable median  : tcolor;
+      variable color_less : std_logic;
+      variable color_more : std_logic_vector(0 to 2); -- stage 2 > stage 1
+      variable color_rise : std_logic_vector(0 to 2); -- stage 2 < stage 1
    begin
       if rising_edge(clk1x) then
       
@@ -218,7 +234,7 @@ begin
          stage0_Mid     <= stageS_Mid;
          
          for i in 0 to 2 loop
-            dedither_out(i) <= to_unsigned(dedither_clamp(i), 8);
+            dedither_out(i) <= dedither_result(i);
             
             penmin_1(i) <= penmin(i);
             penmax_1(i) <= penmax(i);
@@ -258,40 +274,35 @@ begin
          filter_x_out <= stage2_x;
          filter_y_out <= stage2_y;
          filter_color <= stage2_Pix;
+         
+         color_0(0) := stage3_Pix.r; color_0(1) := stage3_Pix.g; color_0(2) := stage3_Pix.b;
+         color_1(0) := stage2_Pix.r; color_1(1) := stage2_Pix.g; color_1(2) := stage2_Pix.b;
+         color_2(0) := stage1_Pix.r; color_2(1) := stage1_Pix.g; color_2(2) := stage1_Pix.b;
+         
+         -- the result of this compare is used again when both pixels are one stage further
+         for i in 0 to 2 loop
+            color_more(i) := '0';
+            color_rise(i) := '0';
+            if (color_1(i) > color_2(i)) then color_more(i) := '1'; end if;
+            if (color_1(i) < color_2(i)) then color_rise(i) := '1'; end if;
+         end loop;
+         divot_less <= color_rise;
+         
          if (stage2_border = '1') then
             filter_color <= (others => (others => '0'));
          elsif (VI_CTRL_DIVOT_ENABLE = '1' and VI_DIVOTOFF = '0' and (stage1_Pix.c /= 7 or stage2_Pix.c /= 7 or stage3_Pix.c /= 7)) then
-            color_2(0) := stage1_Pix.r;
-            color_2(1) := stage1_Pix.g;
-            color_2(2) := stage1_Pix.b;
-            
-            color_1(0) := stage2_Pix.r;
-            color_1(1) := stage2_Pix.g;
-            color_1(2) := stage2_Pix.b;
-            
-            color_0(0) := stage3_Pix.r;
-            color_0(1) := stage3_Pix.g;
-            color_0(2) := stage3_Pix.b;
-            
             for i in 0 to 2 loop
             
+               color_less := '0';
+               if (color_0(i) < color_2(i)) then
+                  color_less := '1';
+               end if;
+               
                median(i) := color_1(i);
-               if (color_0(i) < color_1(i)) then
-                  if (color_1(i) > color_2(i)) then
-                     if (color_0(i) < color_2(i)) then
-                        median(i) := color_2(i);
-                     else
-                        median(i) := color_0(i);
-                     end if;
-                  end if;
-               else
-                  if (color_1(i) < color_2(i)) then
-                     if (color_0(i) < color_2(i)) then
-                        median(i) := color_0(i);
-                     else
-                        median(i) := color_2(i);
-                     end if;
-                  end if;
+               if (divot_less(i) = '1' and color_more(i) = '1') then -- color_1 is the largest
+                  if (color_less = '1') then median(i) := color_2(i); else median(i) := color_0(i); end if;
+               elsif (divot_less(i) = '0' and color_rise(i) = '1') then -- color_1 is the smallest or equal
+                  if (color_less = '1') then median(i) := color_0(i); else median(i) := color_2(i); end if;
                end if;
                   
             end loop;

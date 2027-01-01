@@ -1,5 +1,6 @@
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) dpram.vhd ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) RamMLAB.vhd ]
+set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) RamMLAB_be.vhd ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) Shiftreg.vhd ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) functions.vhd ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) export.vhd ]

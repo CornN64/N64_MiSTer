@@ -80,36 +80,21 @@ architecture arch of RDP_TexFetch is
 
    -- first cycle   
    signal settings_tile_1        : tsettings_tile; 
-   signal settings_tile0_1       : tsettings_tile := SETTINGSTILEINIT; 
-   signal settings_tile1_1       : tsettings_tile := SETTINGSTILEINIT; 
-   signal tex_data_1             : tTextureRamData := (others => (others => '0'));   
    signal tex_data               : tTextureRamData;      
    signal pal_data_1             : tPaletteRamData := (others => (others => '0'));   
    signal pal_data               : tPaletteRamData;   
    
    signal frac_S_1               : unsigned(4 downto 0);
    signal frac_T_1               : unsigned(4 downto 0);   
-   signal frac_S_1_s1            : unsigned(4 downto 0) := (others => '0');
-   signal frac_T_1_s1            : unsigned(4 downto 0) := (others => '0');   
-   signal frac_S_1_s2            : unsigned(4 downto 0) := (others => '0');
-   signal frac_T_1_s2            : unsigned(4 downto 0) := (others => '0');
    
    signal select0next            : unsigned(2 downto 0);
    signal select1next            : unsigned(2 downto 0);
    signal select2next            : unsigned(2 downto 0);
    signal select3next            : unsigned(2 downto 0);
-   signal select0                : integer range 0 to 7;
-   signal select1                : integer range 0 to 7;
-   signal select2                : integer range 0 to 7;
-   signal select3                : integer range 0 to 7;
-   signal select0_s1             : integer range 0 to 7 := 0;
-   signal select1_s1             : integer range 0 to 7 := 0;
-   signal select2_s1             : integer range 0 to 7 := 0;
-   signal select3_s1             : integer range 0 to 7 := 0;
-   signal select0_s2             : integer range 0 to 7 := 0;
-   signal select1_s2             : integer range 0 to 7 := 0;
-   signal select2_s2             : integer range 0 to 7 := 0;
-   signal select3_s2             : integer range 0 to 7 := 0;
+   signal select0                : integer range 0 to 7 := 0;
+   signal select1                : integer range 0 to 7 := 0;
+   signal select2                : integer range 0 to 7 := 0;
+   signal select3                : integer range 0 to 7 := 0;
                                  
    signal pal4Index0Next         : unsigned(1 downto 0);
    signal pal4Index1Next         : unsigned(1 downto 0);
@@ -128,22 +113,6 @@ architecture arch of RDP_TexFetch is
    signal pal8Index1             : std_logic;
    signal pal8Index2             : std_logic;
    signal pal8Index3             : std_logic;
-   signal pal4Index0_s1          : unsigned(1 downto 0) := (others => '0');
-   signal pal4Index1_s1          : unsigned(1 downto 0) := (others => '0');
-   signal pal4Index2_s1          : unsigned(1 downto 0) := (others => '0');
-   signal pal4Index3_s1          : unsigned(1 downto 0) := (others => '0');
-   signal pal8Index0_s1          : std_logic := '0';
-   signal pal8Index1_s1          : std_logic := '0';
-   signal pal8Index2_s1          : std_logic := '0';
-   signal pal8Index3_s1          : std_logic := '0';
-   signal pal4Index0_s2          : unsigned(1 downto 0) := (others => '0');
-   signal pal4Index1_s2          : unsigned(1 downto 0) := (others => '0');
-   signal pal4Index2_s2          : unsigned(1 downto 0) := (others => '0');
-   signal pal4Index3_s2          : unsigned(1 downto 0) := (others => '0');
-   signal pal8Index0_s2          : std_logic := '0';
-   signal pal8Index1_s2          : std_logic := '0';
-   signal pal8Index2_s2          : std_logic := '0';
-   signal pal8Index3_s2          : std_logic := '0';
    
    signal tex_in0                : unsigned(15 downto 0);
    signal tex_in1                : unsigned(15 downto 0);
@@ -166,9 +135,7 @@ architecture arch of RDP_TexFetch is
       tile  : tsettings_tile;
    end record;
    constant TEXSELINIT           : ttexsel := (data => (others => (others => '0')), pal4 => (others => (others => '0')), pal8 => (others => '0'), fracS => (others => '0'), fracT => (others => '0'), tile => SETTINGSTILEINIT);
-   signal texsel_new             : ttexsel;
-   signal texsel_s1              : ttexsel := TEXSELINIT;
-   signal texsel_s2              : ttexsel := TEXSELINIT;
+   signal texsel_new             : ttexsel := TEXSELINIT;
    signal texsel                 : ttexsel := TEXSELINIT;
    
    signal tex4_0                 : unsigned(3 downto 0);
@@ -186,23 +153,11 @@ architecture arch of RDP_TexFetch is
    -- synthesis translate_off
    signal addr_base_1            : unsigned(11 downto 0);
    signal addr_base_1N           : unsigned(11 downto 0);   
-   signal texsel_new_base        : unsigned(11 downto 0);
-   signal texsel_new_baseN       : unsigned(11 downto 0);
-   signal texsel_s1_base         : unsigned(11 downto 0) := (others => '0');
-   signal texsel_s1_baseN        : unsigned(11 downto 0) := (others => '0');
-   signal texsel_s2_base         : unsigned(11 downto 0) := (others => '0');
-   signal texsel_s2_baseN        : unsigned(11 downto 0) := (others => '0');
-   signal addr_base1_1           : unsigned(11 downto 0) := (others => '0');
-   signal addr_base1_1N          : unsigned(11 downto 0) := (others => '0');   
-   signal addr_base2_1           : unsigned(11 downto 0) := (others => '0');
-   signal addr_base2_1N          : unsigned(11 downto 0) := (others => '0');
+   signal texsel_new_base        : unsigned(11 downto 0) := (others => '0');
+   signal texsel_new_baseN       : unsigned(11 downto 0) := (others => '0');
    -- synthesis translate_on
   
    -- second cycle
-   signal settings_tile_2        : tsettings_tile;
-   signal settings_tile0_2       : tsettings_tile := SETTINGSTILEINIT;
-   signal settings_tile1_2       : tsettings_tile := SETTINGSTILEINIT;
-   
    signal frac_S_2_calc          : signed(5 downto 0);
    signal frac_T_2_calc          : signed(5 downto 0);
    signal frac_S_2               : signed(5 downto 0);
@@ -228,9 +183,7 @@ architecture arch of RDP_TexFetch is
    end record;
    constant FILTERININIT         : tfilter_in := (base => (others => (others => '0')), fracS => (others => '0'), fracT => (others => '0'), others => (others => (others => '0')));
    signal filter_new             : tfilter_in;
-   signal filter_s1              : tfilter_in := FILTERININIT;
-   signal filter_s2              : tfilter_in := FILTERININIT;
-   signal filter_in              : tfilter_in := FILTERININIT; -- selected one clock ahead
+   signal filter_in              : tfilter_in := FILTERININIT;
    
    signal tex_color_read         : tcolor3_u8 := (others => (others => '0'));
    signal tex_alpha_read         : unsigned(7 downto 0) := (others => '0');
@@ -259,34 +212,34 @@ architecture arch of RDP_TexFetch is
    signal tex_color_select       : tcolor3_u9;
    signal tex_alpha_select       : unsigned(7 downto 0);
       
-   signal tex_color_next2        : tcolor3_u9;
-   signal tex_alpha_next2        : unsigned(7 downto 0);
-   
-   signal tex_color_outnext      : tcolor3_u9 := (others  => (others => '0'));
-   signal tex_alpha_outnext      : unsigned(7 downto 0) := (others => '0');
-   signal tex2_color_outnext     : tcolor3_u9 := (others  => (others => '0'));
-   signal tex2_alpha_outnext     : unsigned(7 downto 0) := (others => '0');
-   
-   signal tex_color_outnext2     : tcolor3_u9 := (others  => (others => '0'));
-   signal tex_alpha_outnext2     : unsigned(7 downto 0) := (others => '0');
-   signal tex2_color_outnext2    : tcolor3_u9 := (others  => (others => '0'));
-   signal tex2_alpha_outnext2    : unsigned(7 downto 0) := (others => '0');
+   -- delay until the combiner needs the texels
+   type t_texel_delay is array(0 to 15) of unsigned(34 downto 0);
+   signal texel_delay            : t_texel_delay := (others => (others => '0'));
+   attribute ramstyle            : string;
+   attribute ramstyle of texel_delay : signal is "M10K, no_rw_check";
+   signal texel_ptr              : unsigned(3 downto 0) := (others => '0');
+   signal texel_ptr1             : unsigned(3 downto 0);
+   signal texel_ptr2             : unsigned(3 downto 0);
+   signal texel_new              : unsigned(34 downto 0);
+   signal texel_1                : unsigned(34 downto 0) := (others => '0');
+   signal texel_read1            : unsigned(34 downto 0) := (others => '0');
+   signal texel_read2            : unsigned(34 downto 0) := (others => '0');
    
    -- synthesis translate_off
    signal exportNext_TexFt_addr  : tcolor4_u32;
    signal exportNext_TexFt_data  : tcolor4_u32;
    signal exportNext_TexFt_db1   : tcolor4_u32;
    signal exportNext_TexFt_db3   : tcolor4_u32;
-   signal filter1_TexFt_addr     : tcolor4_u32;
-   signal filter1_TexFt_data     : tcolor4_u32;
-   signal filter1_TexFt_db1      : tcolor4_u32;
-   signal filter1_TexFt_db3      : tcolor4_u32;
-   signal filter2_TexFt_addr     : tcolor4_u32;
-   signal filter2_TexFt_data     : tcolor4_u32;
-   signal filter2_TexFt_db1      : tcolor4_u32;
-   signal filter2_TexFt_db3      : tcolor4_u32;
-   signal filter1_TexFt_mode     : unsigned(1 downto 0);
-   signal filter2_TexFt_mode     : unsigned(1 downto 0);
+   type texport is record
+      addr  : tcolor4_u32;
+      data  : tcolor4_u32;
+      db1   : tcolor4_u32;
+      db3   : tcolor4_u32;
+      mode  : unsigned(1 downto 0);
+   end record;
+   type texport_delay is array(1 to 3) of texport;
+   signal export1_delay          : texport_delay;
+   signal export2_delay          : texport_delay;
    -- synthesis translate_on
   
 begin 
@@ -470,94 +423,38 @@ begin
       
    end process;
    
-   texsel_new.tile <= settings_tile1_1 when (step2 = '1') else settings_tile0_1; 
-   
-   texsel_new.fracS <= frac_S_1_s2   when (step2 = '1') else frac_S_1_s1;  
-   texsel_new.fracT <= frac_T_1_s2   when (step2 = '1') else frac_T_1_s1;  
-                                                       
-   select0    <= select0_s2    when (step2 = '1') else select0_s1;   
-   select1    <= select1_s2    when (step2 = '1') else select1_s1;   
-   select2    <= select2_s2    when (step2 = '1') else select2_s1;   
-   select3    <= select3_s2    when (step2 = '1') else select3_s1;   
-                                                       
-   texsel_new.pal4(0) <= pal4Index0_s2 when (step2 = '1') else pal4Index0_s1;
-   texsel_new.pal4(1) <= pal4Index1_s2 when (step2 = '1') else pal4Index1_s1;
-   texsel_new.pal4(2) <= pal4Index2_s2 when (step2 = '1') else pal4Index2_s1;
-   texsel_new.pal4(3) <= pal4Index3_s2 when (step2 = '1') else pal4Index3_s1;
-                                                       
-   texsel_new.pal8(0) <= pal8Index0_s2 when (step2 = '1') else pal8Index0_s1;
-   texsel_new.pal8(1) <= pal8Index1_s2 when (step2 = '1') else pal8Index1_s1;
-   texsel_new.pal8(2) <= pal8Index2_s2 when (step2 = '1') else pal8Index2_s1;
-   texsel_new.pal8(3) <= pal8Index3_s2 when (step2 = '1') else pal8Index3_s1;
-   
-   -- synthesis translate_off
-   texsel_new_base  <= addr_base2_1  when (step2 = '1') else addr_base1_1; 
-   texsel_new_baseN <= addr_base2_1N when (step2 = '1') else addr_base1_1N;
-   -- synthesis translate_on
-   
+   -- STAGE_TEXFETCH: selection for the data read from ram
+   -- texel 2 is processed in step2, texel 1 afterwards at the trigger
    process (clk1x)
    begin
       if rising_edge(clk1x) then
       
          if (trigger = '1' or step2 = '1') then
-            tex_data_1 <= tex_data_in;
+         
             pal_data_1 <= PaletteRamData;
-         end if;
-
-         if (trigger = '1') then
-         
-            settings_tile0_1 <= settings_tile;
-         
-            frac_S_1_s1 <= frac_S;
-            frac_T_1_s1 <= frac_T;
             
-            select0_s1 <= to_integer(select0next);
-            select1_s1 <= to_integer(select1next);
-            select2_s1 <= to_integer(select2next);
-            select3_s1 <= to_integer(select3next);
+            texsel_new.tile    <= settings_tile;
+            texsel_new.fracS   <= frac_S;
+            texsel_new.fracT   <= frac_T;
             
-            pal4Index0_s1 <= pal4Index0Next;
-            pal4Index1_s1 <= pal4Index1Next;
-            pal4Index2_s1 <= pal4Index2Next;
-            pal4Index3_s1 <= pal4Index3Next;
+            select0            <= to_integer(select0next);
+            select1            <= to_integer(select1next);
+            select2            <= to_integer(select2next);
+            select3            <= to_integer(select3next);
             
-            pal8Index0_s1 <= pal8Index0Next;
-            pal8Index1_s1 <= pal8Index1Next;
-            pal8Index2_s1 <= pal8Index2Next;
-            pal8Index3_s1 <= pal8Index3Next;
+            texsel_new.pal4(0) <= pal4Index0Next;
+            texsel_new.pal4(1) <= pal4Index1Next;
+            texsel_new.pal4(2) <= pal4Index2Next;
+            texsel_new.pal4(3) <= pal4Index3Next;
+            
+            texsel_new.pal8(0) <= pal8Index0Next;
+            texsel_new.pal8(1) <= pal8Index1Next;
+            texsel_new.pal8(2) <= pal8Index2Next;
+            texsel_new.pal8(3) <= pal8Index3Next;
             
             -- synthesis translate_off
-            addr_base1_1  <= addr_base;
-            addr_base1_1N <= addr_baseN;
-            -- synthesis translate_on
-            
-         end if;
-         
-         if (step2 = '1') then
-            
-            settings_tile1_1 <= settings_tile;
-            
-            frac_S_1_s2 <= frac_S;
-            frac_T_1_s2 <= frac_T;
-            
-            select0_s2 <= to_integer(select0next);
-            select1_s2 <= to_integer(select1next);
-            select2_s2 <= to_integer(select2next);
-            select3_s2 <= to_integer(select3next);
-            
-            pal4Index0_s2 <= pal4Index0Next;
-            pal4Index1_s2 <= pal4Index1Next;
-            pal4Index2_s2 <= pal4Index2Next;
-            pal4Index3_s2 <= pal4Index3Next;
-            
-            pal8Index0_s2 <= pal8Index0Next;
-            pal8Index1_s2 <= pal8Index1Next;
-            pal8Index2_s2 <= pal8Index2Next;
-            pal8Index3_s2 <= pal8Index3Next;
-            
-            -- synthesis translate_off
-            addr_base2_1  <= addr_base;
-            addr_base2_1N <= addr_baseN;
+            texsel_new_base    <= addr_base;
+            texsel_new_baseN   <= addr_baseN;
             -- synthesis translate_on
             
          end if;
@@ -565,7 +462,7 @@ begin
       end if;
    end process;
    
-   tex_data <= tex_data_in    when (mode2 = '0') else tex_data_1;
+   tex_data <= tex_data_in;
    pal_data <= PaletteRamData when (mode2 = '0') else pal_data_1;
    
    -- data select   
@@ -579,37 +476,14 @@ begin
    texsel_new.data(7) <= unsigned(tex_data((select3 mod 4) + 4));
    
    -- STAGE_TEXSORT
-   -- output is selected one clock ahead, so it comes directly from a register: texel 2 in step2, texel 1 at the trigger
    process (clk1x)
    begin
       if rising_edge(clk1x) then
-         if (trigger = '1') then
-            texsel_s1 <= texsel_new;
-            if (mode2 = '1') then
-               texsel <= texsel_s2;
-            else
-               texsel <= texsel_new;
-            end if;
+         if (trigger = '1' or step2 = '1') then
+            texsel <= texsel_new;
             -- synthesis translate_off
-            texsel_s1_base  <= texsel_new_base; 
-            texsel_s1_baseN <= texsel_new_baseN;
-            if (mode2 = '1') then
-               addr_base_1  <= texsel_s2_base;
-               addr_base_1N <= texsel_s2_baseN;
-            else
-               addr_base_1  <= texsel_new_base;
-               addr_base_1N <= texsel_new_baseN;
-            end if;
-            -- synthesis translate_on
-         end if;
-         if (step2 = '1') then
-            texsel_s2 <= texsel_new;
-            texsel    <= texsel_s1;
-            -- synthesis translate_off
-            texsel_s2_base  <= texsel_new_base; 
-            texsel_s2_baseN <= texsel_new_baseN;
-            addr_base_1     <= texsel_s1_base;
-            addr_base_1N    <= texsel_s1_baseN;
+            addr_base_1  <= texsel_new_base;
+            addr_base_1N <= texsel_new_baseN;
             -- synthesis translate_on
          end if;
       end if;
@@ -675,7 +549,6 @@ begin
       settings_otherModes  => settings_otherModes,
       settings_Convert     => settings_Convert, 
       settings_tile_1      => settings_tile_1,      
-      settings_tile_2      => settings_tile_2,       
                                             
       data4                => tex4_0,
       data8                => tex8_0,
@@ -708,7 +581,6 @@ begin
       settings_otherModes  => settings_otherModes,
       settings_Convert     => settings_Convert, 
       settings_tile_1      => settings_tile_1,      
-      settings_tile_2      => settings_tile_2,       
                                             
       data4                => tex4_1,
       data8                => tex8_1,
@@ -741,7 +613,6 @@ begin
       settings_otherModes  => settings_otherModes,
       settings_Convert     => settings_Convert, 
       settings_tile_1      => settings_tile_1,      
-      settings_tile_2      => settings_tile_2,      
                                             
       data4                => tex4_2,
       data8                => tex8_2,
@@ -774,7 +645,6 @@ begin
       settings_otherModes  => settings_otherModes,
       settings_Convert     => settings_Convert, 
       settings_tile_1      => settings_tile_1,      
-      settings_tile_2      => settings_tile_2,      
                                             
       data4                => tex4_3,
       data8                => tex8_3,
@@ -829,8 +699,6 @@ begin
       
          if (trigger = '1') then
          
-            settings_tile0_2 <= settings_tile_1;
-            if (mode2 = '1') then settings_tile_2 <= settings_tile1_2; else settings_tile_2 <= settings_tile_1; end if;
             frac_S_2_s1      <= frac_S_2_calc;
             if (mode2 = '1') then frac_S_2 <= frac_S_2_s2; else frac_S_2 <= frac_S_2_calc; end if;
             frac_T_2_s1      <= frac_T_2_calc;
@@ -842,8 +710,6 @@ begin
          
          if (step2 = '1') then
             
-            settings_tile1_2 <= settings_tile_1;
-            settings_tile_2 <= settings_tile0_2;
             frac_S_2_s2      <= frac_S_2_calc;
             frac_S_2 <= frac_S_2_s1;
             frac_T_2_s2      <= frac_T_2_calc;
@@ -896,32 +762,27 @@ begin
    process (clk1x)
    begin
       if rising_edge(clk1x) then
+         if (trigger = '1' or step2 = '1') then
+            filter_in <= filter_new;
+         end if;
+         -- synthesis translate_off
          if (trigger = '1') then
-            filter_s1 <= filter_new;
-            if (mode2 = '1') then
-               filter_in <= filter_s2;
-            else
-               filter_in <= filter_new;
-            end if;
-            -- synthesis translate_off
-            filter1_TexFt_addr <= exportNext_TexFt_addr; 
-            filter1_TexFt_data <= exportNext_TexFt_data; 
-            filter1_TexFt_db1  <= exportNext_TexFt_db1; 
-            filter1_TexFt_db3  <= exportNext_TexFt_db3; 
-            filter1_TexFt_mode <= texmode;
-            -- synthesis translate_on
+            export1_delay(1).addr <= exportNext_TexFt_addr; 
+            export1_delay(1).data <= exportNext_TexFt_data; 
+            export1_delay(1).db1  <= exportNext_TexFt_db1; 
+            export1_delay(1).db3  <= exportNext_TexFt_db3; 
+            export1_delay(1).mode <= texmode;
+            export1_delay(2 to 3) <= export1_delay(1 to 2);
          end if;
          if (step2 = '1') then
-            filter_s2 <= filter_new;
-            filter_in <= filter_s1;
-            -- synthesis translate_off
-            filter2_TexFt_addr <= exportNext_TexFt_addr; 
-            filter2_TexFt_data <= exportNext_TexFt_data; 
-            filter2_TexFt_db1  <= exportNext_TexFt_db1; 
-            filter2_TexFt_db3  <= exportNext_TexFt_db3; 
-            filter2_TexFt_mode <= texmode;
-            -- synthesis translate_on
+            export2_delay(1).addr <= exportNext_TexFt_addr; 
+            export2_delay(1).data <= exportNext_TexFt_data; 
+            export2_delay(1).db1  <= exportNext_TexFt_db1; 
+            export2_delay(1).db3  <= exportNext_TexFt_db3; 
+            export2_delay(1).mode <= texmode;
+            export2_delay(2 to 3) <= export2_delay(1 to 2);
          end if;
+         -- synthesis translate_on
       end if;
    end process;
    
@@ -931,87 +792,72 @@ begin
    tex_color_select(2) <= filter_in.base(2)(8) & unsigned(filter_sum2(2)(7 downto 0));
    tex_alpha_select    <= unsigned(filter_sum2(3)(7 downto 0));  
    
+   -- STAGE_FILTER + STAGE_TEXSELECT
+   -- 2 cycle mode: both texels are calculated early and wait in the delay ram until their pixel is combined
+   -- texel 1 and 2 are used twice and swapped in the second cycle
+   texel_new  <= tex_alpha_select & tex_color_select(2) & tex_color_select(1) & tex_color_select(0);
+   
+   -- address for the next clock, which is step2 when 2 cycle mode is triggered
+   texel_ptr1 <= texel_ptr - 6 when (step2 = '1') else texel_ptr - 8;
+   texel_ptr2 <= texel_ptr - 1 when (mode2 = '0') else
+                 texel_ptr - 7 when (step2 = '1') else 
+                 texel_ptr - 5;
+   
    process (clk1x)
    begin
       if rising_edge(clk1x) then
          
-         -- STAGE_FILTER
-      
-         if (trigger = '1') then
+         if (trigger = '1' or step2 = '1') then
          
-            tex_color_outnext(0) <= tex_color_select(0);
-            tex_color_outnext(1) <= tex_color_select(1);
-            tex_color_outnext(2) <= tex_color_select(2);
-            tex_alpha_outnext    <= tex_alpha_select;
-            
+            texel_ptr              <= texel_ptr + 1;
+            texel_delay(to_integer(texel_ptr)) <= texel_new;
+            texel_read1            <= texel_delay(to_integer(texel_ptr1));
+            texel_read2            <= texel_delay(to_integer(texel_ptr2));
+            texel_1                <= texel_new;
+         
             if (mode2 = '1') then
-               tex2_color_outnext(0) <= tex_color_next2(0);
-               tex2_color_outnext(1) <= tex_color_next2(1);
-               tex2_color_outnext(2) <= tex_color_next2(2);
-               tex2_alpha_outnext    <= tex_alpha_next2;
+               tex_color_out(0)    <= texel_read1( 8 downto  0);
+               tex_color_out(1)    <= texel_read1(17 downto  9);
+               tex_color_out(2)    <= texel_read1(26 downto 18);
+               tex_alpha_out       <= texel_read1(34 downto 27);
             else
-               tex2_color_outnext(0) <= tex_color_outnext(0);
-               tex2_color_outnext(1) <= tex_color_outnext(1);
-               tex2_color_outnext(2) <= tex_color_outnext(2);
-               tex2_alpha_outnext    <= tex_alpha_outnext;   
+               tex_color_out(0)    <= texel_1( 8 downto  0);
+               tex_color_out(1)    <= texel_1(17 downto  9);
+               tex_color_out(2)    <= texel_1(26 downto 18);
+               tex_alpha_out       <= texel_1(34 downto 27);
             end if;
             
-            -- synthesis translate_off
-            export_TexFt_addr <= filter1_TexFt_addr; 
-            export_TexFt_data <= filter1_TexFt_data; 
-            export_TexFt_db1  <= filter1_TexFt_db1; 
-            export_TexFt_db3  <= filter1_TexFt_db3; 
-            export_TexFt_mode <= filter1_TexFt_mode;
-            -- synthesis translate_on
-         
-         end if;
-         
-         if (step2 = '1') then
-         
-            tex_color_next2(0) <= tex_color_select(0);
-            tex_color_next2(1) <= tex_color_select(1);
-            tex_color_next2(2) <= tex_color_select(2);
-            tex_alpha_next2    <= tex_alpha_select;
-         
-            tex_color_outnext2(0) <= tex_color_next2(0);
-            tex_color_outnext2(1) <= tex_color_next2(1);
-            tex_color_outnext2(2) <= tex_color_next2(2);
-            tex_alpha_outnext2    <= tex_alpha_next2;   
+            tex2_color_out(0)      <= texel_read2( 8 downto  0);
+            tex2_color_out(1)      <= texel_read2(17 downto  9);
+            tex2_color_out(2)      <= texel_read2(26 downto 18);
+            tex2_alpha_out         <= texel_read2(34 downto 27);
             
-            tex2_color_outnext2(0) <= tex_color_outnext(0);
-            tex2_color_outnext2(1) <= tex_color_outnext(1);
-            tex2_color_outnext2(2) <= tex_color_outnext(2);
-            tex2_alpha_outnext2    <= tex_alpha_outnext;   
-          
-            -- synthesis translate_off
-            export2_TexFt_addr <= filter2_TexFt_addr; 
-            export2_TexFt_data <= filter2_TexFt_data; 
-            export2_TexFt_db1  <= filter2_TexFt_db1; 
-            export2_TexFt_db3  <= filter2_TexFt_db3; 
-            export2_TexFt_mode <= filter2_TexFt_mode;
-            -- synthesis translate_on
-         
          end if;
-      
-         -- STAGE_TEXSELECT 
-      
+         
+         -- synthesis translate_off
          if (trigger = '1') then
-            tex_color_out  <= tex_color_outnext; 
-            tex_alpha_out  <= tex_alpha_outnext; 
-            tex2_color_out <= tex2_color_outnext;
-            tex2_alpha_out <= tex2_alpha_outnext;
             if (mode2 = '1') then
-               tex2_color_outnext2 <= tex_color_select;
-               tex2_alpha_outnext2 <= tex_alpha_select; 
+               export_TexFt_addr <= export1_delay(3).addr; 
+               export_TexFt_data <= export1_delay(3).data; 
+               export_TexFt_db1  <= export1_delay(3).db1; 
+               export_TexFt_db3  <= export1_delay(3).db3; 
+               export_TexFt_mode <= export1_delay(3).mode;
+            else
+               export_TexFt_addr <= export1_delay(1).addr; 
+               export_TexFt_data <= export1_delay(1).data; 
+               export_TexFt_db1  <= export1_delay(1).db1; 
+               export_TexFt_db3  <= export1_delay(1).db3; 
+               export_TexFt_mode <= export1_delay(1).mode;
             end if;
          end if;
-         
          if (step2 = '1') then
-            tex_color_out  <= tex_color_outnext2; 
-            tex_alpha_out  <= tex_alpha_outnext2; 
-            tex2_color_out <= tex2_color_outnext2;
-            tex2_alpha_out <= tex2_alpha_outnext2; 
+            export2_TexFt_addr <= export2_delay(3).addr; 
+            export2_TexFt_data <= export2_delay(3).data; 
+            export2_TexFt_db1  <= export2_delay(3).db1; 
+            export2_TexFt_db3  <= export2_delay(3).db3; 
+            export2_TexFt_mode <= export2_delay(3).mode;
          end if;
+         -- synthesis translate_on
          
       end if;
    end process;

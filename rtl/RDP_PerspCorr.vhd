@@ -20,6 +20,8 @@ entity RDP_PerspCorr is
       pipeInWtemppoint     : in  signed(15 downto 0) := (others => '0');
       pipeInWtempslope     : in  unsigned(7 downto 0) := (others => '0');
       
+      texture_S_result     : out signed(18 downto 0); -- same as unclamped, before the register
+      texture_T_result     : out signed(18 downto 0);
       texture_S_unclamped  : out signed(18 downto 0) := (others => '0');
       texture_T_unclamped  : out signed(18 downto 0) := (others => '0')
    );
@@ -75,6 +77,11 @@ begin
    outBoundTHi <= '1' when (outBoundTmask /= WMask and outBoundTmask /= 0 and wShiftedT(29) = '0') else '0';
    outBoundTLo <= '1' when (outBoundTmask /= WMask and outBoundTmask /= 0 and wShiftedT(29) = '1') else '0';
 
+   texture_S_result <= (pipeInWCarry_1 or outBoundSHi) & outBoundSLo & wShiftedS(16 downto 0) when (settings_otherModes.perspTex = '1') else 
+                       "00" & pipeIn_S_1(15) & pipeIn_S_1;
+   texture_T_result <= (pipeInWCarry_1 or outBoundTHi) & outBoundTLo & wShiftedT(16 downto 0) when (settings_otherModes.perspTex = '1') else
+                       "00" & pipeIn_T_1(15) & pipeIn_T_1;
+
    process (clk1x)
    begin
       if rising_edge(clk1x) then
@@ -105,13 +112,8 @@ begin
             
             -- ######### STAGE_PERSPCOR #########################
             
-            if (settings_otherModes.perspTex = '1') then
-               texture_S_unclamped <= (pipeInWCarry_1 or outBoundSHi) & outBoundSLo & wShiftedS(16 downto 0);
-               texture_T_unclamped <= (pipeInWCarry_1 or outBoundTHi) & outBoundTLo & wShiftedT(16 downto 0);
-            else
-               texture_S_unclamped <= "00" & pipeIn_S_1(15) & pipeIn_S_1;
-               texture_T_unclamped <= "00" & pipeIn_T_1(15) & pipeIn_T_1;
-            end if;
+            texture_S_unclamped <= texture_S_result;
+            texture_T_unclamped <= texture_T_result;
          
          end if;
          

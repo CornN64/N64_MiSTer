@@ -10,7 +10,6 @@ entity RDP_TexTile is
       clk1x                : in  std_logic;
       trigger              : in  std_logic;
       step2                : in  std_logic;
-      mode2                : in  std_logic;
    
       settings_otherModes  : in  tsettings_otherModes;
       
@@ -44,8 +43,6 @@ architecture arch of RDP_TexTile is
    constant TILECOORDINIT  : ttilecoord := (clamp => '0', mirror => '0', shifted => (others => '0'), mask => (others => '0'), others => (others => '0'));
    
    signal tc_new           : ttilecoord;
-   signal tc_1             : ttilecoord := TILECOORDINIT;
-   signal tc_2             : ttilecoord := TILECOORDINIT;
    signal tc               : ttilecoord := TILECOORDINIT;
 
    signal relative         : signed(16 downto 0);
@@ -82,14 +79,6 @@ architecture arch of RDP_TexTile is
    signal index_calc_3     : unsigned(9 downto 0) := (others => '0');
    signal index_calc_N_mux : unsigned(9 downto 0) := (others => '0');
    
-   signal index_1          : unsigned(9 downto 0) := (others => '0');
-   signal index_1_N        : unsigned(9 downto 0) := (others => '0');
-   signal frac_1           : unsigned(4 downto 0) := (others => '0');   
-   
-   signal index_2          : unsigned(9 downto 0) := (others => '0');
-   signal index_2_N        : unsigned(9 downto 0) := (others => '0');
-   signal frac_2           : unsigned(4 downto 0) := (others => '0');
-
 begin 
 
    -- STAGE_TILE
@@ -102,25 +91,12 @@ begin
    tc_new.mask    <= tile_mask;
 
    -- in 2 cycle mode texel 2 is processed in step2, texel 1 afterwards at the trigger
-   -- the selection is done one clock ahead, so tc comes directly from a register
    process (clk1x)
    begin
       if rising_edge(clk1x) then
-      
-         if (trigger = '1') then
-            tc_1 <= tc_new;
-            if (mode2 = '1') then
-               tc <= tc_2;
-            else
-               tc <= tc_new;
-            end if;
+         if (trigger = '1' or step2 = '1') then
+            tc <= tc_new;
          end if;
-         
-         if (step2 = '1') then
-            tc_2 <= tc_new;
-            tc   <= tc_1;
-         end if;
-         
       end if;
    end process;
 
@@ -211,30 +187,15 @@ begin
       if rising_edge(clk1x) then
       
          if (trigger = '1') then
-            frac_1     <= frac;
-            index_1    <= index_calc;
             index_out1 <= index_calc_1;
             index_out2 <= index_calc_2;
             index_out3 <= index_calc_3;
-            index_1_N  <= index_calc_N_mux;
-            if (mode2 = '1') then
-               frac_out   <= frac_2;
-               index_out  <= index_2;
-               index_outN <= index_2_N;
-            else
-               frac_out   <= frac;
-               index_out  <= index_calc;
-               index_outN <= index_calc_N_mux;
-            end if;
          end if;
          
-         if (step2 = '1') then
-            frac_2     <= frac;
-            index_2    <= index_calc;
-            index_2_N  <= index_calc_N_mux;
-            frac_out   <= frac_1;
-            index_out  <= index_1;
-            index_outN <= index_1_N;
+         if (trigger = '1' or step2 = '1') then
+            frac_out   <= frac;
+            index_out  <= index_calc;
+            index_outN <= index_calc_N_mux;
          end if;
       
       end if;

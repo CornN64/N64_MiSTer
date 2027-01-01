@@ -213,10 +213,7 @@ architecture arch of RDP_pipeline is
    signal stage_copySize      : t_stage_u4 := (others => (others => '0'));
       
    signal step2               : std_logic := '0';
-   signal settings_tile0_1    : tsettings_tile := SETTINGSTILEINIT;
-   signal settings_tile1_1    : tsettings_tile := SETTINGSTILEINIT;
-   signal settings_tile0_2    : tsettings_tile := SETTINGSTILEINIT;
-   signal settings_tile1_2    : tsettings_tile := SETTINGSTILEINIT;
+   signal settings_tile_0     : tsettings_tile := SETTINGSTILEINIT;
    signal settings_tile_1     : tsettings_tile := SETTINGSTILEINIT;
       
    -- modules 
@@ -225,8 +222,15 @@ architecture arch of RDP_pipeline is
    signal texture_S_clamped   : signed(15 downto 0);
    signal texture_T_clamped   : signed(15 downto 0);
    
+   signal persp_event         : std_logic;
+   signal texture_S_next      : signed(18 downto 0);
+   signal texture_T_next      : signed(18 downto 0);
+   signal texture_S_next_1    : signed(18 downto 0) := (others => '0');
+   signal texture_T_next_1    : signed(18 downto 0) := (others => '0');
+   signal texture_S_result    : signed(18 downto 0);
+   signal texture_T_result    : signed(18 downto 0);
    signal texture_S_nextX     : signed(18 downto 0) := (others => '0');
-   signal texture_T_nextX     : signed(18 downto 0) := (others => '0');   
+   signal texture_T_nextX     : signed(18 downto 0) := (others => '0');
    signal texture_S_nextY     : signed(18 downto 0) := (others => '0');
    signal texture_T_nextY     : signed(18 downto 0) := (others => '0');
    
@@ -348,6 +352,16 @@ architecture arch of RDP_pipeline is
    signal stage_texIndex_T0   : t_stage_u10;
    signal stage_texIndex_TN   : t_stage_u10;
    signal stage_texAddr       : t_stage_c12u;
+   signal early_texIndex_S0   : unsigned(9 downto 0);
+   signal early_texIndex_SN   : unsigned(9 downto 0);
+   signal early_texIndex_T0   : unsigned(9 downto 0);
+   signal early_texIndex_TN   : unsigned(9 downto 0);
+   signal early_texAddr       : tcolor4_u12;
+   signal early2_texIndex_S0  : unsigned(9 downto 0);
+   signal early2_texIndex_SN  : unsigned(9 downto 0);
+   signal early2_texIndex_T0  : unsigned(9 downto 0);
+   signal early2_texIndex_TN  : unsigned(9 downto 0);
+   signal early2_texAddr      : tcolor4_u12;
    signal stage_texFt_addr    : t_stage_c32u;
    signal stage_texFt_data    : t_stage_c32u;
    signal stage_texFt_db1     : t_stage_c32u;
@@ -479,20 +493,9 @@ begin
          step2        <= '0';
          
          -- texel 2 tile is looked up in step2, texel 1 tile afterwards at the trigger
-         -- settings_tile_1 is selected one clock ahead, so it comes directly from a register
-         if (pipeIn_trigger = '1') then
-            settings_tile0_1 <= settings_tile;
-            settings_tile0_2 <= settings_tile0_1;
-            if (settings_otherModes.cycleType(0) = '1') then
-               settings_tile_1 <= settings_tile1_2;
-            else
-               settings_tile_1 <= settings_tile0_1;
-            end if;
-         end if;         
-         if (step2 = '1') then
-            settings_tile1_1 <= settings_tile;
-            settings_tile1_2 <= settings_tile1_1;
-            settings_tile_1  <= settings_tile0_2;
+         if (pipeIn_trigger = '1' or step2 = '1') then
+            settings_tile_0 <= settings_tile;
+            settings_tile_1 <= settings_tile_0;
          end if;
          
          lfsr(22 downto 1) <= lfsr(21 downto 0);
@@ -727,11 +730,24 @@ begin
             stage_STWZ(STAGE_TEXFETCH)        <= stage_STWZ(STAGE_TEXCOORD);
             stage_texCoord_S(STAGE_TEXFETCH)  <= stage_texCoord_S(STAGE_TEXCOORD);
             stage_texCoord_T(STAGE_TEXFETCH)  <= stage_texCoord_T(STAGE_TEXCOORD);
-            stage_texIndex_S0(STAGE_TEXFETCH) <= texture_S_index;
-            stage_texIndex_SN(STAGE_TEXFETCH) <= texture_S_indexN;
-            stage_texIndex_T0(STAGE_TEXFETCH) <= texture_T_index;
-            stage_texIndex_TN(STAGE_TEXFETCH) <= texture_T_indexN;
-            stage_texAddr(STAGE_TEXFETCH)     <= export_TextureAddr;
+            early_texIndex_S0                 <= texture_S_index;
+            early_texIndex_SN                 <= texture_S_indexN;
+            early_texIndex_T0                 <= texture_T_index;
+            early_texIndex_TN                 <= texture_T_indexN;
+            early_texAddr                     <= export_TextureAddr;
+            if (settings_otherModes.cycleType(0) = '1') then -- texel index is calculated one pixel earlier in 2 cycle mode
+               stage_texIndex_S0(STAGE_TEXFETCH) <= early_texIndex_S0;
+               stage_texIndex_SN(STAGE_TEXFETCH) <= early_texIndex_SN;
+               stage_texIndex_T0(STAGE_TEXFETCH) <= early_texIndex_T0;
+               stage_texIndex_TN(STAGE_TEXFETCH) <= early_texIndex_TN;
+               stage_texAddr(STAGE_TEXFETCH)     <= early_texAddr;
+            else
+               stage_texIndex_S0(STAGE_TEXFETCH) <= texture_S_index;
+               stage_texIndex_SN(STAGE_TEXFETCH) <= texture_S_indexN;
+               stage_texIndex_T0(STAGE_TEXFETCH) <= texture_T_index;
+               stage_texIndex_TN(STAGE_TEXFETCH) <= texture_T_indexN;
+               stage_texAddr(STAGE_TEXFETCH)     <= export_TextureAddr;
+            end if;
             stage_tile0(STAGE_TEXFETCH)       <= stage_tile0(STAGE_TEXCOORD);   
             stage_tile1(STAGE_TEXFETCH)       <= stage_tile1(STAGE_TEXCOORD);      
             for i in 0 to 5 loop   
@@ -1582,11 +1598,16 @@ begin
 
          -- synthesis translate_off
          if (pipeIn_trigger = '0' and step2 = '1') then -- trigger
-            stage2_texAddr(STAGE_TEXFETCH)     <= export_TextureAddr;
-            stage2_texIndex_S0(STAGE_TEXFETCH) <= texture_S_index;
-            stage2_texIndex_SN(STAGE_TEXFETCH) <= texture_S_indexN;
-            stage2_texIndex_T0(STAGE_TEXFETCH) <= texture_T_index;
-            stage2_texIndex_TN(STAGE_TEXFETCH) <= texture_T_indexN;
+            early2_texAddr                     <= export_TextureAddr;
+            early2_texIndex_S0                 <= texture_S_index;
+            early2_texIndex_SN                 <= texture_S_indexN;
+            early2_texIndex_T0                 <= texture_T_index;
+            early2_texIndex_TN                 <= texture_T_indexN;
+            stage2_texAddr(STAGE_TEXFETCH)     <= early2_texAddr;
+            stage2_texIndex_S0(STAGE_TEXFETCH) <= early2_texIndex_S0;
+            stage2_texIndex_SN(STAGE_TEXFETCH) <= early2_texIndex_SN;
+            stage2_texIndex_T0(STAGE_TEXFETCH) <= early2_texIndex_T0;
+            stage2_texIndex_TN(STAGE_TEXFETCH) <= early2_texIndex_TN;
          end if; 
          -- synthesis translate_on
          
@@ -1659,15 +1680,20 @@ begin
       pipeInWtemppoint     => pipeInWtemppoint,   
       pipeInWtempslope     => pipeInWtempslope,   
                                               
+      texture_S_result     => open,
+      texture_T_result     => open,
       texture_S_unclamped  => texture_S_unclamped,
       texture_T_unclamped  => texture_T_unclamped
    );   
+   
+   -- calculates the next pixel in X with trigger and the next pixel in Y with step2
+   persp_event <= pipeIn_trigger or step2;
    
    iRDP_PerspCorr_next : entity work.RDP_PerspCorr
    port map
    (
       clk1x                => clk1x,              
-      trigger              => pipeIn_trigger,            
+      trigger              => persp_event,
                                              
       settings_otherModes  => settings_otherModes,
                                                
@@ -1679,29 +1705,35 @@ begin
       pipeInWtemppoint     => pipeInWtemppoint_next,   
       pipeInWtempslope     => pipeInWtempslope_next,   
                                               
-      texture_S_unclamped  => texture_S_nextX,
-      texture_T_unclamped  => texture_T_nextX
+      texture_S_result     => texture_S_result,
+      texture_T_result     => texture_T_result,
+      texture_S_unclamped  => texture_S_next,
+      texture_T_unclamped  => texture_T_next
    );   
    
-   iRDP_PerspCorr_nextY : entity work.RDP_PerspCorr
-   port map
-   (
-      clk1x                => clk1x,              
-      trigger              => step2,            
-                                             
-      settings_otherModes  => settings_otherModes,
-                                               
-      pipeIn_S             => pipeIn_S_next,           
-      pipeIn_T             => pipeIn_T_next,           
-      pipeInWCarry         => pipeInWCarry_next,       
-      pipeInWShift         => pipeInWShift_next,       
-      pipeInWNormLow       => pipeInWNormLow_next,     
-      pipeInWtemppoint     => pipeInWtemppoint_next,   
-      pipeInWtempslope     => pipeInWtempslope_next,   
-                                              
-      texture_S_unclamped  => texture_S_nextY,
-      texture_T_unclamped  => texture_T_nextY
-   );
+   -- 2 cycle mode: results are ready one trigger early
+   process (clk1x)
+   begin
+      if rising_edge(clk1x) then
+         if (persp_event = '1') then
+            texture_S_next_1 <= texture_S_next;
+            texture_T_next_1 <= texture_T_next;
+         end if;
+         if (pipeIn_trigger = '1') then
+            if (settings_otherModes.cycleType = "01") then
+               texture_S_nextX <= texture_S_next_1;
+               texture_T_nextX <= texture_T_next_1;
+            else
+               texture_S_nextX <= texture_S_result;
+               texture_T_nextX <= texture_T_result;
+            end if;
+         end if;
+         if (step2 = '1') then
+            texture_S_nextY  <= texture_S_next_1;
+            texture_T_nextY  <= texture_T_next_1;
+         end if;
+      end if;
+   end process;
    
    -- LOD - STAGE_LODCALC + STAGE_LOD
    iRDP_LOD : entity work.RDP_LOD
@@ -1782,7 +1814,6 @@ begin
    (
       clk1x                => clk1x,
       trigger              => pipeIn_trigger,
-      mode2                => settings_otherModes.cycleType(0),
       step2                => step2,
       
       settings_otherModes  => settings_otherModes,
@@ -1808,7 +1839,6 @@ begin
    (
       clk1x                => clk1x,
       trigger              => pipeIn_trigger,
-      mode2                => settings_otherModes.cycleType(0),
       step2                => step2,
    
       settings_otherModes  => settings_otherModes,

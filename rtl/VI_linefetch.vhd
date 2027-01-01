@@ -91,7 +91,21 @@ architecture arch of VI_linefetch is
    
    signal out_wait         : integer range 0 to 16 := 0;
    
+   -- one adder for all changes of ram_offset
+   signal ram_offset_base  : signed(24 downto 0);
+   signal ram_offset_add   : signed(24 downto 0);
+   signal ram_offset_new   : signed(25 downto 0);
+   signal ram_offset_sub   : std_logic;
+   
 begin 
+   
+   -- new frame: negative offset for the lines before the first line, otherwise next line
+   ram_offset_sub  <= '1' when (state = IDLE) else '0';
+   ram_offset_base <= to_signed(-line_prefetch, 25)               when (ram_offset_sub = '1' and VI_DIRECTFBMODE = '0') else
+                      (others => '0')                             when (ram_offset_sub = '1') else
+                      ram_offset;
+   ram_offset_add  <= not signed(resize(lineWidth, 25))           when (ram_offset_sub = '1') else signed(resize(lineWidth, 25));
+   ram_offset_new  <= (ram_offset_base & '1') + (ram_offset_add & ram_offset_sub); -- bit 0 is only used for the carry
    
    line_prefetch <= 8 when (VI_CTRL_TYPE = "11") else 4;
    
@@ -158,10 +172,10 @@ begin
                         lineInFetched <= "011";
                         lineProcCnt   <= '0';
                         if (VI_CTRL_SERRATE = '1' and interlacedField = '1' and video_blockVIFB = '0') then
-                           ram_offset <= to_signed(0, ram_offset'length) - to_integer(lineWidth);
+                           ram_offset <= ram_offset_new(25 downto 1);
                         end if;
                      else
-                        ram_offset    <= to_signed(0, ram_offset'length) - to_integer(lineWidth) - line_prefetch;
+                        ram_offset    <= ram_offset_new(25 downto 1);
                         lineInFetched <= "000";
                         lineProcCnt   <= '1';
                         state         <= REQUESTLINE;
@@ -189,7 +203,7 @@ begin
                when REQUESTLINE =>
                   state           <= WAITDONE;
                   rdram_address   <= to_unsigned(to_integer("0000" & VI_ORIGIN) + to_integer(ram_offset), rdram_address'length);
-                  ram_offset      <= ram_offset + to_integer(lineWidth);
+                  ram_offset      <= ram_offset_new(25 downto 1);
                   rdram_finished  <= '1';
                   rdram9_finished <= '1';
                   
@@ -230,7 +244,7 @@ begin
                            out_wait <= 16;
                            state    <= WAITOUT;
                            if (addressExtraAdv = '1') then
-                              ram_offset      <= ram_offset + to_integer(lineWidth);
+                              ram_offset      <= ram_offset_new(25 downto 1);
                            end if;
                         end if;
                      else

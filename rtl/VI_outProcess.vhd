@@ -81,6 +81,9 @@ architecture arch of VI_outProcess is
    
    signal x_accu        : unsigned(19 downto 0) := (others => '0');
    
+   signal filter_next   : std_logic;
+   signal filter_x      : unsigned(10 downto 0);
+   
    signal topleft       : tcolor := (others => (others => '0'));
    signal bottomleft    : tcolor := (others => (others => '0'));
    signal topright      : tcolor := (others => (others => '0'));
@@ -98,8 +101,6 @@ architecture arch of VI_outProcess is
    signal bi_frac       : unsigned(4 downto 0);
    signal bi_sub        : tbi_signed;
    signal bi_mul        : tbi_wide;
-   signal bi_add        : tbi_wide;
-   signal bi_shift      : tbi_signed;
    signal bi_result     : tcolor;
    
    signal bi_start      : std_logic := '0';
@@ -128,7 +129,7 @@ architecture arch of VI_outProcess is
    signal gamma_sqrt    : unsigned(7 downto 0);
 
    -- additions are faster than the way to a DSP block and back
-   function mulFrac(value : signed(8 downto 0); factor : unsigned(4 downto 0)) return signed is
+   function mulFrac(value : signed(8 downto 0); factor : unsigned(4 downto 0); offset : signed(14 downto 0) := (others => '0')) return signed is
       type tpart is array(0 to 4) of signed(14 downto 0);
       variable part : tpart := (others => (others => '0'));
       variable sum0 : signed(14 downto 0);
@@ -140,7 +141,7 @@ architecture arch of VI_outProcess is
          end if;
       end loop;
       sum0 := part(0) + part(1) + part(2);
-      sum1 := part(3) + part(4);
+      sum1 := part(3) + part(4) + offset;
       return sum0 + sum1;
    end function;
 
@@ -151,7 +152,9 @@ begin
    GUARD_START <= GUARD_START_PAL when (ISPAL = '1') else GUARD_START_NTSC;
    GUARD_STOP  <= GUARD_STOP_PAL  when (ISPAL = '1') else GUARD_STOP_NTSC;
    
-   filterAddr <= fetchLine & (x_accu(19 downto 10) + 2) when (state = FETCH1 or state = FETCH2) else fetchLine & (x_accu(19 downto 10) + 1);
+   filter_next   <= '1' when (state = FETCH1 or state = FETCH2) else '0';
+   filter_x      <= (x_accu(19 downto 10) & '1') + (to_unsigned(1, 10) & filter_next); -- bit 0 is only used for the carry
+   filterAddr    <= fetchLine & filter_x(10 downto 1);
    
    process (clk1x)
    begin
@@ -347,10 +350,8 @@ begin
    
       for i in 0 to 2 loop
          bi_sub(i)    <= signed('0' & bi_b(i)) - signed('0' & bi_a(i));
-         bi_mul(i)    <= mulFrac(bi_sub(i), bi_frac);
-         bi_add(i)    <= bi_mul(i) + 16;
-         bi_shift(i)  <= resize(bi_add(i)(14 downto 5), 9);
-         bi_result(i) <= resize(unsigned(bi_shift(i)) + bi_a(i), 8); 
+         bi_mul(i)    <= mulFrac(bi_sub(i), bi_frac, "00" & signed(bi_a(i)) & "10000"); -- a + (b - a) * frac with rounding, in units of 1/32
+         bi_result(i) <= unsigned(bi_mul(i)(12 downto 5)); 
       end loop;
       
    end process;

@@ -16,6 +16,7 @@ entity RDP_raster is
       stall_raster            : in  std_logic;
    
       settings_poly           : in  tsettings_poly := SETTINGSPOLYINIT;
+      polyInit                : in  tpolyInit;
       settings_scissor        : in  tsettings_scissor := SETTINGSSCISSORINIT;
       settings_Z              : in  tsettings_Z;
       settings_otherModes     : in  tsettings_otherModes;
@@ -158,56 +159,23 @@ architecture arch of RDP_raster is
    signal poly_dzPix_baseY : unsigned(15 downto 0);
    signal poly_dzPix_sum   : unsigned(15 downto 0);
    
-   -- offset calc
-   signal offset_Re     : signed(22 downto 0);
-   signal offset_Ge     : signed(22 downto 0);
-   signal offset_Be     : signed(22 downto 0);
-   signal offset_Ae     : signed(22 downto 0);
-   signal offset_Se     : signed(22 downto 0);
-   signal offset_Te     : signed(22 downto 0);
-   signal offset_We     : signed(22 downto 0);
-   signal offset_Ze     : signed(22 downto 0); 
+   -- attributes in order R,G,B,A,S,T,W,Z
+   type t_attr32 is array(0 to 7) of signed(31 downto 0);
+   type t_attr27 is array(0 to 7) of signed(31 downto 5);
+   type t_attr25 is array(0 to 7) of signed(31 downto 7);
+   type t_attr22 is array(0 to 7) of signed(31 downto 10);
    
-   signal offset_Ry     : signed(22 downto 0);
-   signal offset_Gy     : signed(22 downto 0);
-   signal offset_By     : signed(22 downto 0);
-   signal offset_Ay     : signed(22 downto 0);
-   signal offset_Sy     : signed(22 downto 0);
-   signal offset_Ty     : signed(22 downto 0);
-   signal offset_Wy     : signed(22 downto 0);
-   signal offset_Zy     : signed(22 downto 0); 
+   signal attr_Dx       : t_attr32;
+   signal attr_De       : t_attr32;
+   signal attr_Dy       : t_attr32;
    
-   signal offset_R      : signed(31 downto 0) := (others => '0');
-   signal offset_G      : signed(31 downto 0) := (others => '0');
-   signal offset_B      : signed(31 downto 0) := (others => '0');
-   signal offset_A      : signed(31 downto 0) := (others => '0');
-   signal offset_S      : signed(31 downto 0) := (others => '0');
-   signal offset_T      : signed(31 downto 0) := (others => '0');
-   signal offset_W      : signed(31 downto 0) := (others => '0');
-   signal offset_Z      : signed(31 downto 0) := (others => '0');
-   
-   signal mul_R         : signed(23 downto 0);
-   signal mul_G         : signed(23 downto 0);
-   signal mul_B         : signed(23 downto 0);
-   signal mul_A         : signed(23 downto 0);
-   signal mul_S         : signed(23 downto 0);
-   signal mul_T         : signed(23 downto 0);
-   signal mul_W         : signed(23 downto 0);
-   signal mul_Z         : signed(23 downto 0);
+   signal offset        : t_attr25 := (others => (others => '0')); -- (De - Dy) * 1.5, calculated in 2 steps
+   signal offset_sum    : t_attr25;
    
    signal xfrac         : signed(8 downto 0);
    
-   type t_xfracmul is array(0 to 7) of signed(31 downto 0);
-   signal xfracmul      : t_xfracmul := (others => (others => '0')); -- R,G,B,A,S,T,W,Z
-   
-   signal lineFrac_R    : signed(31 downto 0);
-   signal lineFrac_G    : signed(31 downto 0);
-   signal lineFrac_B    : signed(31 downto 0);
-   signal lineFrac_A    : signed(31 downto 0);
-   signal lineFrac_S    : signed(31 downto 0);
-   signal lineFrac_T    : signed(31 downto 0);
-   signal lineFrac_W    : signed(31 downto 0);
-   signal lineFrac_Z    : signed(31 downto 0);
+   signal xfracmul      : t_attr32 := (others => (others => '0'));
+   signal lineFrac      : t_attr32;
    
    -- comb calculation
    signal sticky_r      : std_logic := '0';  
@@ -239,30 +207,16 @@ architecture arch of RDP_raster is
    signal calcZAddr     : unsigned(25 downto 0);   
    
    -- poly accu
-   signal poly_Color_R     : signed(31 downto 0) := (others => '0');
-   signal poly_Color_G     : signed(31 downto 0) := (others => '0');
-   signal poly_Color_B     : signed(31 downto 0) := (others => '0');
-   signal poly_Color_A     : signed(31 downto 0) := (others => '0');
-   signal poly_Texture_S   : signed(31 downto 0) := (others => '0');
-   signal poly_Texture_T   : signed(31 downto 0) := (others => '0');
-   signal poly_Texture_W   : signed(31 downto 0) := (others => '0');
-   signal poly_Z           : signed(31 downto 0) := (others => '0');   
+   signal poly_attr        : t_attr32 := (others => (others => '0'));
    
    type tlineInfo is record
       y           : unsigned(11 downto 0);
       xStart      : unsigned(11 downto 0); 
       xEnd        : unsigned(11 downto 0);
       unscrx      : signed(12 downto 0);
-      Color_R     : signed(31 downto 0);
-      Color_G     : signed(31 downto 0);
-      Color_B     : signed(31 downto 0);
-      Color_A     : signed(31 downto 0);
-      Texture_S   : signed(31 downto 0);
-      Texture_T   : signed(31 downto 0);
-      Texture_W   : signed(31 downto 0);
-      Z           : signed(31 downto 0);
+      attr        : t_attr22;
    end record;
-   signal lineInfo      : tlineInfo := (y => (others => '0'), xStart => (others => '0'), xEnd => (others => '0'), others => (others => '0'));
+   signal lineInfo      : tlineInfo := (y => (others => '0'), xStart => (others => '0'), xEnd => (others => '0'), unscrx => (others => '0'), attr => (others => (others => '0')));
    signal startLine     : std_logic := '0';
    
    -- line drawing
@@ -295,12 +249,12 @@ architecture arch of RDP_raster is
    
    signal load_tile        : tsettings_tile := SETTINGSTILEINIT;
    signal xDiff            : signed(11 downto 0);
-   signal xDiffmul         : t_xfracmul; -- R,G,B,A,S,T,W,Z
+   signal xDiffmul         : t_attr27;
    
    -- the lower 5 bits of the slopes are always zero, so one DSP block with internal registers is enough
    type t_xDiff_slope is array(0 to 7) of signed(26 downto 0);
-   type t_xDiff_mul   is array(0 to 7) of signed(38 downto 0);
-   signal xDiff_1          : signed(11 downto 0) := (others => '0');
+   type t_xDiff_mul   is array(0 to 7) of signed(39 downto 0);
+   signal xDiff_1          : signed(12 downto 0) := (others => '0');
    signal xDiff_slope      : t_xDiff_slope := (others => (others => '0'));
    signal xDiff_mulreg     : t_xDiff_mul := (others => (others => '0'));
    
@@ -326,27 +280,19 @@ architecture arch of RDP_raster is
    constant cvgOffYTable : tCVGtable := ( 2x"0",2x"0",2x"1",2x"0",2x"2",2x"0",2x"1",2x"0",2x"3",2x"0",2x"1",2x"0",2x"2",2x"0",2x"1",2x"0" );
    constant cvgOffXTable : tCVGtable := ( 2x"0",2x"3",2x"2",2x"2",2x"1",2x"1",2x"1",2x"1",2x"0",2x"0",2x"0",2x"0",2x"0",2x"0",2x"0",2x"0" );
    
-   signal pixel_Color_R    : signed(31 downto 0) := (others => '0');
-   signal pixel_Color_G    : signed(31 downto 0) := (others => '0');
-   signal pixel_Color_B    : signed(31 downto 0) := (others => '0');
-   signal pixel_Color_A    : signed(31 downto 0) := (others => '0');
-   signal pixel_Texture_S  : signed(31 downto 0) := (others => '0');
-   signal pixel_Texture_T  : signed(31 downto 0) := (others => '0');
-   signal pixel_Texture_W  : signed(31 downto 0) := (others => '0');
-   signal pixel_Z          : signed(31 downto 0) := (others => '0');   
+   signal pixel_attr       : t_attr27 := (others => (others => '0'));
+   signal pixel_next_W     : signed(31 downto 5) := (others => '0');
+   signal pixel_step       : t_attr27;
+   signal pixel_sum        : t_attr27; -- for W this is the calculation of the next pixel
+   signal pixel_carry      : std_logic;
+   signal pixel_W32        : signed(31 downto 0);
    
-   signal line_DrDx        : signed(31 downto 0) := (others => '0');
-   signal line_DgDx        : signed(31 downto 0) := (others => '0');
-   signal line_DbDx        : signed(31 downto 0) := (others => '0');
-   signal line_DaDx        : signed(31 downto 0) := (others => '0');
-   signal line_DsDx        : signed(31 downto 0) := (others => '0');
-   signal line_DtDx        : signed(31 downto 0) := (others => '0');
-   signal line_DwDx        : signed(31 downto 0) := (others => '0');
-   signal line_DzDx        : signed(31 downto 0) := (others => '0'); 
-   
-   signal pixel_next_S     : signed(31 downto 0) := (others => '0');
-   signal pixel_next_T     : signed(31 downto 0) := (others => '0');
-   signal pixel_next_W     : signed(31 downto 0) := (others => '0');
+   function addCarry(a : signed(26 downto 0); b : signed(26 downto 0); carry : std_logic) return signed is
+      variable sum : signed(27 downto 0);
+   begin
+      sum := (a & '1') + (b & carry);
+      return sum(27 downto 1);
+   end function;
    
    -- perspective correction
    signal WCarry_current     : std_logic;
@@ -355,9 +301,9 @@ architecture arch of RDP_raster is
    signal Wtemppoint_current : signed(15 downto 0);
    signal Wtempslope_current : unsigned(7 downto 0);
 
-   signal pixel_next_S_Y     : signed(31 downto 0) := (others => '0');
-   signal pixel_next_T_Y     : signed(31 downto 0) := (others => '0');
-   signal pixel_next_W_Y     : signed(31 downto 0) := (others => '0');   
+   signal pixel_next_S_Y     : signed(31 downto 15) := (others => '0');
+   signal pixel_next_T_Y     : signed(31 downto 15) := (others => '0');
+   signal pixel_next_W_Y     : signed(31 downto 15) := (others => '0');   
    
    signal pixel_W_muxed      : signed(31 downto 0) := (others => '0');   
    
@@ -368,6 +314,8 @@ architecture arch of RDP_raster is
    signal Wtempslope_next    : unsigned(7 downto 0);
    
    -- comb calculation
+   signal calcLinePixel    : unsigned(21 downto 0);
+   signal calcLineOffset   : unsigned(23 downto 0);
    signal calcPixelAddr    : unsigned(25 downto 0);
    signal calcPixelAddrZ   : unsigned(25 downto 0);
    signal calcPixelStart   : unsigned(25 downto 0);
@@ -406,6 +354,8 @@ architecture arch of RDP_raster is
    signal load_S_shifted      : unsigned(10 downto 0);
    signal load_bit3flipped    : std_logic;
    signal load_linesize       : unsigned(22 downto 0);
+   signal load_linepixel      : unsigned(22 downto 0);
+   signal load_lineoffset     : unsigned(25 downto 0);
    signal load_tbase_mul      : unsigned(21 downto 0);
    signal load_tbase          : unsigned(8 downto 0);
    signal load_tmemAddr0      : unsigned(10 downto 0);
@@ -415,6 +365,9 @@ architecture arch of RDP_raster is
    signal load_Ram2Data       : std_logic_vector(15 downto 0) := (others => '0');
    signal load_Ram3Data       : std_logic_vector(15 downto 0) := (others => '0');
    signal TextureRAMData_1    : std_logic_vector(63 downto 0);
+   signal load_tlut16         : std_logic;
+   signal load_align4         : std_logic_vector(87 downto 0);
+   signal load_align1         : std_logic_vector(63 downto 0);
    signal TextureRAMDataMuxed : std_logic_vector(63 downto 0);
    
    -- export only
@@ -432,43 +385,43 @@ architecture arch of RDP_raster is
 begin 
 
    -- offset
-   offset_Re <= settings_poly.shade_DrDe(31 downto 9);
-   offset_Ge <= settings_poly.shade_DgDe(31 downto 9);
-   offset_Be <= settings_poly.shade_DbDe(31 downto 9);
-   offset_Ae <= settings_poly.shade_DaDe(31 downto 9);         
-   offset_Se <= settings_poly.tex_DsDe(31 downto 9);        
-   offset_Te <= settings_poly.tex_DtDe(31 downto 9);         
-   offset_We <= settings_poly.tex_DwDe(31 downto 9);         
-   offset_Ze <= settings_poly.zBuffer_DzDe(31 downto 9);
-
-   offset_Ry <= settings_poly.shade_DrDy(31 downto 9);
-   offset_Gy <= settings_poly.shade_DgDy(31 downto 9);
-   offset_By <= settings_poly.shade_DbDy(31 downto 9);
-   offset_Ay <= settings_poly.shade_DaDy(31 downto 9);         
-   offset_Sy <= settings_poly.tex_DsDy(31 downto 9);        
-   offset_Ty <= settings_poly.tex_DtDy(31 downto 9);         
-   offset_Wy <= settings_poly.tex_DwDy(31 downto 9);         
-   offset_Zy <= settings_poly.zBuffer_DzDy(31 downto 9);
-   
-   mul_R <= settings_poly.shade_DrDx(31 downto 9) & '0';
-   mul_G <= settings_poly.shade_DgDx(31 downto 9) & '0';
-   mul_B <= settings_poly.shade_DbDx(31 downto 9) & '0';
-   mul_A <= settings_poly.shade_DaDx(31 downto 9) & '0';        
-   mul_S <= settings_poly.tex_DsDx(31 downto 9) & '0';        
-   mul_T <= settings_poly.tex_DtDx(31 downto 9) & '0';         
-   mul_W <= settings_poly.tex_DwDx(31 downto 9) & '0';         
-   mul_Z <= settings_poly.zBuffer_DzDx(31 downto 9) & '0';
+   attr_Dx <= (settings_poly.shade_DrDx, settings_poly.shade_DgDx, settings_poly.shade_DbDx, settings_poly.shade_DaDx, 
+               settings_poly.tex_DsDx,   settings_poly.tex_DtDx,   settings_poly.tex_DwDx,   settings_poly.zBuffer_DzDx);
+   attr_De <= (settings_poly.shade_DrDe, settings_poly.shade_DgDe, settings_poly.shade_DbDe, settings_poly.shade_DaDe, 
+               settings_poly.tex_DsDe,   settings_poly.tex_DtDe,   settings_poly.tex_DwDe,   settings_poly.zBuffer_DzDe);
+   attr_Dy <= (settings_poly.shade_DrDy, settings_poly.shade_DgDy, settings_poly.shade_DbDy, settings_poly.shade_DaDy, 
+               settings_poly.tex_DsDy,   settings_poly.tex_DtDy,   settings_poly.tex_DwDy,   settings_poly.zBuffer_DzDy);
    
    xfrac <= '0' & xright(15 downto 8) when (settings_otherModes.cycleType /= "10") else (others => '0');
    
-   lineFrac_R <= (poly_Color_R(31 downto 9)   & 9x"0") + offset_R - xfracmul(0);
-   lineFrac_G <= (poly_Color_G(31 downto 9)   & 9x"0") + offset_G - xfracmul(1);
-   lineFrac_B <= (poly_Color_B(31 downto 9)   & 9x"0") + offset_B - xfracmul(2);
-   lineFrac_A <= (poly_Color_A(31 downto 9)   & 9x"0") + offset_A - xfracmul(3);
-   lineFrac_S <= (poly_Texture_S(31 downto 9) & 9x"0") + offset_S - xfracmul(4);
-   lineFrac_T <= (poly_Texture_T(31 downto 9) & 9x"0") + offset_T - xfracmul(5);
-   lineFrac_W <= (poly_Texture_W(31 downto 9) & 9x"0") + offset_W - xfracmul(6);
-   lineFrac_Z <= (poly_Z(31 downto 9)         & 9x"0") + offset_Z - xfracmul(7);
+   -- one adder for both steps: De - Dy when the poly starts, then * 3
+   process (all)
+      variable a   : signed(24 downto 0);
+      variable b   : signed(24 downto 0);
+      variable c   : std_logic;
+      variable sum : signed(25 downto 0);
+   begin
+      for i in 0 to 7 loop
+         if (polystate = EVALPREPARE) then
+            a := offset(i);
+            b := offset(i)(30 downto 7) & '0';
+            c := '0';
+         else
+            a := resize(attr_De(i)(31 downto 9), 25);
+            b := not resize(attr_Dy(i)(31 downto 9), 25);
+            c := '1';
+         end if;
+         sum := (a & '1') + (b & c);
+         offset_sum(i) <= sum(25 downto 1);
+      end loop;
+   end process;
+   
+   process (all)
+   begin
+      for i in 0 to 7 loop
+         lineFrac(i) <= (poly_attr(i)(31 downto 9) & 9x"0") + (offset(i) & 7x"0") - xfracmul(i);
+      end loop;
+   end process;
 
    -- comb calculation
    xright_inc     <= settings_poly.DXHDy(29 downto 3) & '0';
@@ -618,34 +571,6 @@ begin
                      maxxmx         <= (others => '0');
                      minxmx         <= (others => '0');
                      
-                     poly_Color_R   <= settings_poly.shade_Color_R;
-                     poly_Color_G   <= settings_poly.shade_Color_G;
-                     poly_Color_B   <= settings_poly.shade_Color_B;
-                     poly_Color_A   <= settings_poly.shade_Color_A;
-                     poly_Texture_S <= settings_poly.tex_Texture_S;
-                     poly_Texture_T <= settings_poly.tex_Texture_T;
-                     poly_Texture_W <= settings_poly.tex_Texture_W;
-                     poly_Z         <= settings_poly.zBuffer_Z;
-                     
-                     if (do_offset = '1') then
-                        offset_S    <= ((offset_Se & x"00") + resize(offset_Se & 7x"00", 32)) - ((offset_Sy & x"00") + resize(offset_Sy & 7x"00", 32));
-                        offset_T    <= ((offset_Te & x"00") + resize(offset_Te & 7x"00", 32)) - ((offset_Ty & x"00") + resize(offset_Ty & 7x"00", 32));
-                        offset_W    <= ((offset_We & x"00") + resize(offset_We & 7x"00", 32)) - ((offset_Wy & x"00") + resize(offset_Wy & 7x"00", 32));
-                        offset_R    <= ((offset_Re & x"00") + resize(offset_Re & 7x"00", 32)) - ((offset_Ry & x"00") + resize(offset_Ry & 7x"00", 32));
-                        offset_G    <= ((offset_Ge & x"00") + resize(offset_Ge & 7x"00", 32)) - ((offset_Gy & x"00") + resize(offset_Gy & 7x"00", 32));
-                        offset_B    <= ((offset_Be & x"00") + resize(offset_Be & 7x"00", 32)) - ((offset_By & x"00") + resize(offset_By & 7x"00", 32));
-                        offset_A    <= ((offset_Ae & x"00") + resize(offset_Ae & 7x"00", 32)) - ((offset_Ay & x"00") + resize(offset_Ay & 7x"00", 32));
-                        offset_Z    <= ((offset_Ze & x"00") + resize(offset_Ze & 7x"00", 32)) - ((offset_Zy & x"00") + resize(offset_Zy & 7x"00", 32));
-                     else
-                        offset_S    <= (others => '0');
-                        offset_T    <= (others => '0');
-                        offset_W    <= (others => '0');
-                        offset_R    <= (others => '0');
-                        offset_G    <= (others => '0');
-                        offset_B    <= (others => '0');
-                        offset_A    <= (others => '0');
-                        offset_Z    <= (others => '0');
-                     end if;
                   end if;                  
                
                when EVALPREPARE =>
@@ -675,15 +600,18 @@ begin
                         if (eval_under = '0') then allunder <= '0'; end if;
                      end if;
                      
+                     -- always written for 4 lines in a row, first one ends at index 0
+                     minorx(0 to 2) <= minorx(1 to 3);
+                     majorx(0 to 2) <= majorx(1 to 3);
                      if (settings_poly.lft = '1') then
-                        minorx(to_integer(unsigned(ycur(1 downto 0)))) <= eval_xrsc(12 downto 0);
-                        majorx(to_integer(unsigned(ycur(1 downto 0)))) <= eval_xlsc(12 downto 0);  
+                        minorx(3) <= eval_xrsc(12 downto 0);
+                        majorx(3) <= eval_xlsc(12 downto 0);  
                      else
-                        majorx(to_integer(unsigned(ycur(1 downto 0)))) <= eval_xrsc(12 downto 0);
-                        minorx(to_integer(unsigned(ycur(1 downto 0)))) <= eval_xlsc(12 downto 0);
+                        majorx(3) <= eval_xrsc(12 downto 0);
+                        minorx(3) <= eval_xlsc(12 downto 0);
                      end if;
                      
-                     invalidLine(to_integer(unsigned(ycur(1 downto 0)))) <= invaly;
+                     invalidLine <= invaly & invalidLine(3 downto 1);
                      if (invaly = '0') then allinval <= '0'; end if;
                      
                      if (invaly = '0') then
@@ -698,14 +626,9 @@ begin
                 
                      if (unsigned(ycur(1 downto 0)) = ldflag) then
                         unscrx_new := eval_unscrx;
-                        lineInfo.Color_R     <= lineFrac_R(31 downto 10) & 10x"0";
-                        lineInfo.Color_G     <= lineFrac_G(31 downto 10) & 10x"0";
-                        lineInfo.Color_B     <= lineFrac_B(31 downto 10) & 10x"0";
-                        lineInfo.Color_A     <= lineFrac_A(31 downto 10) & 10x"0";
-                        lineInfo.Texture_S   <= lineFrac_S(31 downto 10) & 10x"0";
-                        lineInfo.Texture_T   <= lineFrac_T(31 downto 10) & 10x"0";
-                        lineInfo.Texture_W   <= lineFrac_W(31 downto 10) & 10x"0";
-                        lineInfo.Z           <= lineFrac_Z(31 downto 10) & 10x"0";
+                        for i in 0 to 7 loop
+                           lineInfo.attr(i) <= lineFrac(i)(31 downto 10);
+                        end loop;
      
                      end if;
                      
@@ -731,14 +654,9 @@ begin
                   end if;
                   
                   if (unsigned(ycur(1 downto 0)) = 3) then
-                     poly_Color_R   <= poly_Color_R   + settings_poly.shade_DrDe;
-                     poly_Color_G   <= poly_Color_G   + settings_poly.shade_DgDe;
-                     poly_Color_B   <= poly_Color_B   + settings_poly.shade_DbDe;
-                     poly_Color_A   <= poly_Color_A   + settings_poly.shade_DaDe;
-                     poly_Texture_S <= poly_Texture_S + settings_poly.tex_DsDe;
-                     poly_Texture_T <= poly_Texture_T + settings_poly.tex_DtDe;
-                     poly_Texture_W <= poly_Texture_W + settings_poly.tex_DwDe;
-                     poly_Z         <= poly_Z         + settings_poly.zBuffer_DzDe;
+                     for i in 0 to 7 loop
+                        poly_attr(i) <= poly_attr(i) + attr_De(i);
+                     end loop;
                   end if;
             
                when REQUESTFB =>
@@ -789,14 +707,9 @@ begin
                eval_under  <= curunder_r and curunder_l;
                eval_cross  <= curcross;
                
-               xfracmul(0) <= resize(xfrac * mul_R, 32);
-               xfracmul(1) <= resize(xfrac * mul_G, 32);
-               xfracmul(2) <= resize(xfrac * mul_B, 32);
-               xfracmul(3) <= resize(xfrac * mul_A, 32);
-               xfracmul(4) <= resize(xfrac * mul_S, 32);
-               xfracmul(5) <= resize(xfrac * mul_T, 32);
-               xfracmul(6) <= resize(xfrac * mul_W, 32);
-               xfracmul(7) <= resize(xfrac * mul_Z, 32);
+               for i in 0 to 7 loop
+                  xfracmul(i) <= resize(xfrac * (attr_Dx(i)(31 downto 9) & '0'), 32);
+               end loop;
                
                ycur_next <= ycur_next + 1;
                xleft     <= xleft + xleft_inc;
@@ -817,6 +730,31 @@ begin
             end if;
             
          end if;
+         
+         -- start values are written while the command is received, raster is always idle then
+         if (polyInit.clear = '1') then
+            poly_attr <= (others => (others => '0'));
+         end if;
+         for i in 0 to 3 loop
+            if (polyInit.weRGBA_H = '1') then poly_attr(i)(31 downto 16) <= signed(polyInit.data(63 - i * 16 downto 48 - i * 16)); end if;
+            if (polyInit.weRGBA_L = '1') then poly_attr(i)(15 downto  0) <= signed(polyInit.data(63 - i * 16 downto 48 - i * 16)); end if;
+         end loop;
+         for i in 0 to 2 loop
+            if ((i < 2 and polyInit.weST_H = '1') or (i = 2 and polyInit.weW_H = '1')) then
+               poly_attr(4 + i)(31 downto 16) <= signed(polyInit.data(63 - i * 16 downto 48 - i * 16));
+            end if;
+            if (polyInit.weSTW_L = '1') then poly_attr(4 + i)(15 downto 0) <= signed(polyInit.data(63 - i * 16 downto 48 - i * 16)); end if;
+         end loop;
+         if (polyInit.weZ = '1') then poly_attr(7) <= signed(polyInit.data(63 downto 32)); end if;
+         
+         -- offset is required in the fourth line of a poly at the earliest
+         if (polystate = EVALPREPARE or poly_start = '1') then
+            offset <= offset_sum;
+         end if;
+         if (poly_start = '1' and do_offset = '0') then
+            offset <= (others => (others => '0'));
+         end if;
+         
       end if;
    end process;
    
@@ -828,11 +766,13 @@ begin
                    '1' when (linestate = FILLLINE and line_posX > line_endX) else 
                    '0';
    
-   calcPixelAddr <= resize(settings_colorImage.FB_base + ((line_posY * (settings_colorImage.FB_width_m1 + 1)) + line_posX) * 1, 26) when (settings_colorImage.FB_size = SIZE_8BIT) else
-                    resize(settings_colorImage.FB_base + ((line_posY * (settings_colorImage.FB_width_m1 + 1)) + line_posX) * 2, 26) when (settings_colorImage.FB_size = SIZE_16BIT) else
-                    resize(settings_colorImage.FB_base + ((line_posY * (settings_colorImage.FB_width_m1 + 1)) + line_posX) * 4, 26);
+   calcLinePixel    <= (line_posY * (settings_colorImage.FB_width_m1 + 1)) + line_posX;
+   calcLineOffset   <= "00" & calcLinePixel       when (settings_colorImage.FB_size = SIZE_8BIT) else
+                       '0'  & calcLinePixel & '0' when (settings_colorImage.FB_size = SIZE_16BIT) else
+                       calcLinePixel & "00";
    
-   calcPixelAddrZ  <= resize(settings_Z_base + ((line_posY * (settings_colorImage.FB_width_m1 + 1)) + line_posX) * 2, 26);
+   calcPixelAddr    <= resize(settings_colorImage.FB_base, 26) + calcLineOffset;
+   calcPixelAddrZ   <= resize(settings_Z_base, 26) + (calcLinePixel & '0');
    
    calcPixelStart  <= resize(settings_colorImage.FB_base + ((line_posY * (settings_colorImage.FB_width_m1 + 1)) + lineInfo.xStart) * 1, 26) when (settings_colorImage.FB_size = SIZE_8BIT) else
                       resize(settings_colorImage.FB_base + ((line_posY * (settings_colorImage.FB_width_m1 + 1)) + lineInfo.xStart) * 2, 26) when (settings_colorImage.FB_size = SIZE_16BIT) else
@@ -897,13 +837,33 @@ begin
    offx <= cvgOffXTable(to_integer(maskx));
    
    -- perspective correction
-   pixel_next_S <= pixel_Texture_S + line_DsDx;
-   pixel_next_T <= pixel_Texture_T + line_DtDx;
+   pixel_W32    <= pixel_attr(6) & 5x"0";
+   
+   -- one adder for each attribute: first the offset of the first pixel in the line, then one step for each pixel
+   process (all)
+   begin
+      for i in 0 to 7 loop
+         if (linestate = PREPARELINE2) then
+            pixel_step(i) <= xDiffmul(i);
+         elsif (settings_poly.lft = '1') then
+            pixel_step(i) <= attr_Dx(i)(31 downto 5);
+         else
+            pixel_step(i) <= not attr_Dx(i)(31 downto 5);
+         end if;
+         if (i = 6) then
+            pixel_sum(i) <= addCarry(pixel_next_W,  pixel_step(i), pixel_carry);
+         else
+            pixel_sum(i) <= addCarry(pixel_attr(i), pixel_step(i), pixel_carry);
+         end if;
+      end loop;
+   end process;
+   
+   pixel_carry <= '1' when (linestate /= PREPARELINE2 and settings_poly.lft = '0') else '0';
    
    iRDP_raster_perspcorr_current : entity work.RDP_raster_perspcorr
    port map 
    (         
-      pixel_Texture_W    => pixel_Texture_W,                  
+      pixel_Texture_W    => pixel_W32,                        
       WCarry             => WCarry_current,    
       WShift             => WShift_current,    
       WNormLow           => WNormLow_current,  
@@ -911,7 +871,7 @@ begin
       Wtempslope         => Wtempslope_current
    );       
 
-   pixel_W_muxed <= pixel_next_W when (linestate = DRAWLINE) else pixel_next_W_Y;
+   pixel_W_muxed <= (pixel_next_W & 5x"0") when (linestate = DRAWLINE) else (pixel_next_W_Y & 15x"0");
 
    iRDP_raster_perspcorr_next : entity work.RDP_raster_perspcorr
    port map 
@@ -1013,53 +973,28 @@ begin
                   end if;
                   
                   if (settings_poly.lft = '1') then
-                     xDiff       <= signed(lineInfo.xStart) - lineInfo.unscrx(11 downto 0);
-                     line_DrDx   <= settings_poly.shade_DrDx(31 downto 5) & "00000";
-                     line_DgDx   <= settings_poly.shade_DgDx(31 downto 5) & "00000";
-                     line_DbDx   <= settings_poly.shade_DbDx(31 downto 5) & "00000";
-                     line_DaDx   <= settings_poly.shade_DaDx(31 downto 5) & "00000";
-                     line_DsDx   <= settings_poly.tex_DsDx(31 downto 5) & "00000";
-                     line_DtDx   <= settings_poly.tex_DtDx(31 downto 5) & "00000";
-                     line_DwDx   <= settings_poly.tex_DwDx(31 downto 5) & "00000";
-                     line_DzDx   <= settings_poly.zBuffer_DzDx(31 downto 5) & "00000";
+                     xDiff <= signed(lineInfo.xStart) - lineInfo.unscrx(11 downto 0);
                   else
-                     xDiff       <= lineInfo.unscrx(11 downto 0) - signed(lineInfo.xEnd);
-                     line_DrDx   <= -(settings_poly.shade_DrDx(31 downto 5) & "00000");
-                     line_DgDx   <= -(settings_poly.shade_DgDx(31 downto 5) & "00000");
-                     line_DbDx   <= -(settings_poly.shade_DbDx(31 downto 5) & "00000");
-                     line_DaDx   <= -(settings_poly.shade_DaDx(31 downto 5) & "00000");
-                     line_DsDx   <= -(settings_poly.tex_DsDx(31 downto 5) & "00000");
-                     line_DtDx   <= -(settings_poly.tex_DtDx(31 downto 5) & "00000");
-                     line_DwDx   <= -(settings_poly.tex_DwDx(31 downto 5) & "00000");
-                     line_DzDx   <= -(settings_poly.zBuffer_DzDx(31 downto 5) & "00000");
+                     xDiff <= signed(lineInfo.xEnd) - lineInfo.unscrx(11 downto 0);
                   end if;
                   
-                  pixel_Color_R   <= lineInfo.Color_R;  
-                  pixel_Color_G   <= lineInfo.Color_G;  
-                  pixel_Color_B   <= lineInfo.Color_B;  
-                  pixel_Color_A   <= lineInfo.Color_A;  
-                  pixel_Texture_S <= lineInfo.Texture_S;
-                  pixel_Texture_T <= lineInfo.Texture_T;
-                  pixel_Texture_W <= lineInfo.Texture_W;
-                  pixel_Z         <= lineInfo.Z; 
+                  for i in 0 to 7 loop
+                     pixel_attr(i) <= lineInfo.attr(i) & 5x"0";
+                  end loop;
+                  pixel_next_W <= lineInfo.attr(6) & 5x"0";
                
                when PREPARELINE0 => -- operands are registered for the multiplication
-                  linestate <= PREPARELINE;
+                  linestate    <= PREPARELINE;
+                  pixel_next_W <= pixel_sum(6);
                
                when PREPARELINE => -- result is registered
                   linestate <= PREPARELINE2;
                
                when PREPARELINE2 =>
                   linestate <= DRAWLINE;
-                  pixel_Color_R   <= pixel_Color_R   + xDiffmul(0);
-                  pixel_Color_G   <= pixel_Color_G   + xDiffmul(1);
-                  pixel_Color_B   <= pixel_Color_B   + xDiffmul(2);
-                  pixel_Color_A   <= pixel_Color_A   + xDiffmul(3);
-                  pixel_Texture_S <= pixel_Texture_S + xDiffmul(4);
-                  pixel_Texture_T <= pixel_Texture_T + xDiffmul(5);
-                  pixel_Texture_W <= pixel_Texture_W + xDiffmul(6);
-                  pixel_Z         <= pixel_Z         + xDiffmul(7);
-                  pixel_next_W    <= pixel_Texture_W + xDiffmul(6) + line_DwDx;
+                  pixel_attr    <= pixel_sum;
+                  pixel_attr(6) <= pixel_attr(6) + xDiffmul(6);
+                  pixel_next_W  <= pixel_sum(6);
                
                when DRAWLINE =>
                   if (stall_raster = '1') then
@@ -1091,28 +1026,27 @@ begin
                   pipeIn_offX       <= offx;
                   pipeIn_offY       <= offy;
                      
-                  pipeInColorFull(0) <= pixel_Color_R;
-                  pipeInColorFull(1) <= pixel_Color_G;
-                  pipeInColorFull(2) <= pixel_Color_B;
-                  pipeInColorFull(3) <= pixel_Color_A;
+                  for i in 0 to 3 loop
+                     pipeInColorFull(i) <= pixel_attr(i) & 5x"0";
+                  end loop;
                      
-                  pipeIn_S          <= pixel_Texture_S(31 downto 16);
-                  pipeIn_T          <= pixel_Texture_T(31 downto 16);
+                  pipeIn_S          <= pixel_attr(4)(31 downto 16);
+                  pipeIn_T          <= pixel_attr(5)(31 downto 16);
                   pipeInWCarry      <= WCarry_current;    
                   pipeInWShift      <= WShift_current;    
                   pipeInWNormLow    <= WNormLow_current;  
                   pipeInWtemppoint  <= Wtemppoint_current;
                   pipeInWtempslope  <= Wtempslope_current;
                   
-                  pipeIn_S_next         <= pixel_next_S(31 downto 16);
-                  pipeIn_T_next         <= pixel_next_T(31 downto 16);
+                  pipeIn_S_next         <= pixel_sum(4)(31 downto 16);
+                  pipeIn_T_next         <= pixel_sum(5)(31 downto 16);
                   pipeInWCarry_next     <= WCarry_next;    
                   pipeInWShift_next     <= WShift_next;    
                   pipeInWNormLow_next   <= WNormLow_next;  
                   pipeInWtemppoint_next <= Wtemppoint_next;
                   pipeInWtempslope_next <= Wtempslope_next;
 
-                  pipeIn_Z          <= pixel_Z(31 downto 10);
+                  pipeIn_Z          <= pixel_attr(7)(31 downto 10);
                   if (settings_otherModes.zSourceSel = '1') then
                      pipeIn_Z       <= '0' & signed(settings_Z.Primitive_Z) & 6x"0";
                   end if;
@@ -1144,25 +1078,18 @@ begin
                   -- synthesis translate_off
                   pipeIn_cvg16      <= cvg(0) & cvg(1) & cvg(2) & cvg(3);     
                   
-                  pipeInSTWZ(0)      <= pixel_Texture_S;
-                  pipeInSTWZ(1)      <= pixel_Texture_T;
-                  pipeInSTWZ(2)      <= pixel_Texture_W;
-                  pipeInSTWZ(3)      <= pixel_Z;
+                  for i in 0 to 3 loop
+                     pipeInSTWZ(i)   <= pixel_attr(4 + i) & 5x"0";
+                  end loop;
                   -- synthesis translate_on
 
-                  pixel_Color_R     <= pixel_Color_R   + line_DrDx;
-                  pixel_Color_G     <= pixel_Color_G   + line_DgDx;
-                  pixel_Color_B     <= pixel_Color_B   + line_DbDx;
-                  pixel_Color_A     <= pixel_Color_A   + line_DaDx;
-                  pixel_Texture_S   <= pixel_next_S; --pixel_Texture_S + line_DsDx; -> precalc above
-                  pixel_Texture_T   <= pixel_next_T; --pixel_Texture_T + line_DtDx; -> precalc above
-                  pixel_Texture_W   <= pixel_next_W; -- register is always one pixel ahead
-                  pixel_next_W      <= pixel_next_W + line_DwDx;
-                  pixel_Z           <= pixel_Z         + line_DzDx;
+                  pixel_attr        <= pixel_sum;
+                  pixel_attr(6)     <= pixel_next_W; -- register is always one pixel ahead
+                  pixel_next_W      <= pixel_sum(6);
                   
-                  pixel_next_S_Y    <= pixel_Texture_S + (settings_poly.tex_DsDy(31 downto 15) & 15x"0");       
-                  pixel_next_T_Y    <= pixel_Texture_T + (settings_poly.tex_DtDy(31 downto 15) & 15x"0");       
-                  pixel_next_W_Y    <= pixel_Texture_W + (settings_poly.tex_DwDy(31 downto 15) & 15x"0");
+                  pixel_next_S_Y    <= pixel_attr(4)(31 downto 15) + attr_Dy(4)(31 downto 15);       
+                  pixel_next_T_Y    <= pixel_attr(5)(31 downto 15) + attr_Dy(5)(31 downto 15);       
+                  pixel_next_W_Y    <= pixel_attr(6)(31 downto 15) + attr_Dy(6)(31 downto 15);
                   
                when DRAWLINESTEP2 =>
                   if (stall_raster = '0') then
@@ -1259,15 +1186,13 @@ begin
    process (clk1x)
    begin
       if rising_edge(clk1x) then
-         xDiff_1        <= xDiff;
-         xDiff_slope(0) <= line_DrDx(31 downto 5);
-         xDiff_slope(1) <= line_DgDx(31 downto 5);
-         xDiff_slope(2) <= line_DbDx(31 downto 5);
-         xDiff_slope(3) <= line_DaDx(31 downto 5);
-         xDiff_slope(4) <= line_DsDx(31 downto 5);
-         xDiff_slope(5) <= line_DtDx(31 downto 5);
-         xDiff_slope(6) <= line_DwDx(31 downto 5);
-         xDiff_slope(7) <= line_DzDx(31 downto 5);
+         xDiff_1 <= xDiff(11) & xDiff;
+         if (settings_poly.lft = '0' and xDiff(10 downto 0) = 0) then -- most negative value was negated
+            xDiff_1(12) <= '0';
+         end if;
+         for i in 0 to 7 loop
+            xDiff_slope(i) <= attr_Dx(i)(31 downto 5);
+         end loop;
          for i in 0 to 7 loop
             xDiff_mulreg(i) <= xDiff_1 * xDiff_slope(i);
          end loop;
@@ -1277,7 +1202,7 @@ begin
    process (all)
    begin
       for i in 0 to 7 loop
-         xDiffmul(i) <= xDiff_mulreg(i)(26 downto 0) & "00000";
+         xDiffmul(i) <= xDiff_mulreg(i)(26 downto 0);
       end loop;
    end process;
    
@@ -1310,6 +1235,11 @@ begin
    
    load_linesize <= lineInfo.Y * (('0' & settings_textureImage.tex_width_m1) + 1);
    
+   load_linepixel <= load_linesize + lineInfo.xStart;
+   load_lineoffset <= resize(load_linepixel & '0', 26)  when (settings_textureImage.tex_size = SIZE_16BIT) else
+                      resize(load_linepixel & "00", 26) when (settings_textureImage.tex_size = SIZE_32BIT) else
+                      resize(load_linepixel, 26);
+   
    load_tbase_mul <= load_tile.Tile_line * unsigned(load_T_corrected);
    load_tbase     <= load_tbase_mul(8 downto 0) + load_tile.Tile_TmemAddr;
    
@@ -1332,18 +1262,25 @@ begin
    load_Ram3Addr <= load_tmemAddr0(10 downto 2) & "10";
 -- synthesis translate_on
    
-   TextureRAMDataMuxed <= TextureReqRAMData(63 downto 48) & TextureReqRAMData(63 downto 48) & TextureReqRAMData(63 downto 48) & TextureReqRAMData(63 downto 48) when (memAdvance = 2 and load_MemAddr(2 downto 0) = "000") else
-                          TextureReqRAMData(47 downto 32) & TextureReqRAMData(47 downto 32) & TextureReqRAMData(47 downto 32) & TextureReqRAMData(47 downto 32) when (memAdvance = 2 and load_MemAddr(2 downto 0) = "010") else
-                          TextureReqRAMData(31 downto 16) & TextureReqRAMData(31 downto 16) & TextureReqRAMData(31 downto 16) & TextureReqRAMData(31 downto 16) when (memAdvance = 2 and load_MemAddr(2 downto 0) = "100") else
-                          TextureReqRAMData(15 downto  0) & TextureReqRAMData(15 downto  0) & TextureReqRAMData(15 downto  0) & TextureReqRAMData(15 downto  0) when (memAdvance = 2 and load_MemAddr(2 downto 0) = "110") else
-                          TextureRAMData_1                                                 when (load_MemAddr(2 downto 0) = "000") else
-                          TextureRAMData_1(55 downto  0) & TextureReqRAMData(63 downto 56) when (load_MemAddr(2 downto 0) = "001") else 
-                          TextureRAMData_1(47 downto  0) & TextureReqRAMData(63 downto 48) when (load_MemAddr(2 downto 0) = "010") else 
-                          TextureRAMData_1(39 downto  0) & TextureReqRAMData(63 downto 40) when (load_MemAddr(2 downto 0) = "011") else 
-                          TextureRAMData_1(31 downto  0) & TextureReqRAMData(63 downto 32) when (load_MemAddr(2 downto 0) = "100") else 
-                          TextureRAMData_1(23 downto  0) & TextureReqRAMData(63 downto 24) when (load_MemAddr(2 downto 0) = "101") else 
-                          TextureRAMData_1(15 downto  0) & TextureReqRAMData(63 downto 16) when (load_MemAddr(2 downto 0) = "110") else 
-                          TextureRAMData_1( 7 downto  0) & TextureReqRAMData(63 downto  8);
+   -- align to the byte address: first by 4 bytes, then by 0 to 3 bytes
+   -- load tlut reads one 16 bit word from TextureReqRAMData only and writes it to all banks
+   load_tlut16 <= '1' when (memAdvance = 2 and load_MemAddr(0) = '0') else '0';
+
+   load_align4(87 downto 56) <= TextureReqRAMData(63 downto 32) when (load_tlut16 = '1' and load_MemAddr(2) = '0') else
+                                TextureReqRAMData(31 downto  0) when (load_tlut16 = '1') else
+                                TextureRAMData_1(63 downto 32)  when (load_MemAddr(2) = '0') else
+                                TextureRAMData_1(31 downto  0);
+   load_align4(55 downto  0) <= TextureRAMData_1(31 downto 0) & TextureReqRAMData(63 downto 40) when (load_MemAddr(2) = '0') else
+                                TextureReqRAMData(63 downto 8);
+   
+   load_align1 <= load_align4(87 downto 24) when (load_MemAddr(1 downto 0) = "00") else
+                  load_align4(79 downto 16) when (load_MemAddr(1 downto 0) = "01") else
+                  load_align4(71 downto  8) when (load_MemAddr(1 downto 0) = "10") else
+                  load_align4(63 downto  0);
+   
+   TextureRAMDataMuxed(63 downto 48) <= load_align1(63 downto 48);
+   TextureRAMDataMuxed(47 downto  0) <= load_align1(63 downto 48) & load_align1(63 downto 48) & load_align1(63 downto 48) when (load_tlut16 = '1') else
+                                        load_align1(47 downto  0);
    
    load_Ram0Data <= TextureRAMDataMuxed(63 downto 56) & TextureRAMDataMuxed(47 downto 40) when (load_tile.Tile_format = FORMAT_YUV) else 
                     TextureRAMDataMuxed(63 downto 48) when (load_T_corrected(0) = '0' or settings_textureImage.tex_size = SIZE_32BIT) else 
@@ -1393,13 +1330,9 @@ begin
                      -- synthesis translate_on
                      load_posX      <= lineInfo.xStart;
                      load_endX      <= lineInfo.xEnd;
-                     loadTexture_S  <= lineInfo.Texture_S;
-                     loadTexture_T  <= lineInfo.Texture_T;
-                     case (settings_textureImage.tex_size) is
-                        when SIZE_16BIT => load_MemAddr <= resize(settings_textureImage.tex_base + ((load_linesize + lineInfo.xStart) * 2), 26);
-                        when SIZE_32BIT => load_MemAddr <= resize(settings_textureImage.tex_base + ((load_linesize + lineInfo.xStart) * 4), 26);
-                        when others     => load_MemAddr <= resize(settings_textureImage.tex_base + ((load_linesize + lineInfo.xStart) * 1), 26);
-                     end case;
+                     loadTexture_S  <= lineInfo.attr(4) & 10x"0";
+                     loadTexture_T  <= lineInfo.attr(5) & 10x"0";
+                     load_MemAddr   <= resize(settings_textureImage.tex_base, 26) + load_lineoffset;
                      
                   end if;  
                     

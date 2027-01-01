@@ -1,10 +1,11 @@
 #!/bin/bash
 # Runs random RDP command lists on the reference RDP and the current RDP and compares all memory writes and the debug export.
 # usage: run.sh [draw commands per seed] [seeds...]     default: 150 1 2 3 4 5 6 7 8
+# LOD=1: with level of detail and its debug export, TLUT=1: mostly with palette, often together with YUV and 32 bit tiles
 # FIELDLOAD=1: loads with field scissor on, compared with the reference without field scissor
 set -e
 N=${1:-150}; shift $(($# < 1 ? $# : 1)); [ $# -gt 0 ] || set -- 1 2 3 4 5 6 7 8
-HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd); ROOT=${ROOT:-$(cd "$HERE/../.." && pwd)}
 RTL=${RTL:-$ROOT/rtl}; REF=${REF:-5725381}; OTHERS=${OTHERS:-true}
 export PATH="${MODELSIM:-/c/intelFPGA/20.1/modelsim_ase/win32aloem}:$PATH"
 B="$HERE/build/${NAME:-run}"; rm -rf "$B"; mkdir -p "$B/ref" "$B/new"; cd "$B"
@@ -12,6 +13,8 @@ git -C "$ROOT" archive "$REF" rtl | tar -x -C ref --strip-components=1
 cp "$RTL"/*.vhd new/
 comp() (
    cd $1
+   # compare the level of detail as well
+   if [ "$LOD" = 1 ]; then sed -i "s/--\(export_gpu32( *\(19\|26\),\)/\1/" RDP.vhd; [ $(grep -c "^ *export_gpu32( *\(19\|26\)," RDP.vhd) = 2 ]; fi
    # export to a local file. No export of the framebuffer. Random numbers are constant, they would depend on the latency
    sed -i 's/R:\\\\rdp_n64_sim.txt/export.txt/; s/goutput_fb : if 1 = 1 generate/goutput_fb : if 1 = 0 generate/; s/export not implemented" severity failure/export not implemented" severity note/' RDP.vhd
    sed -i 's/lfsr(22 downto 1) <= lfsr(21 downto 0);/lfsr <= 23x"2B4D93";/; s/lfsr(0) <= not(lfsr(22) xor lfsr(18));//' RDP_pipeline.vhd

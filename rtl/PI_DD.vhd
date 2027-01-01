@@ -34,6 +34,7 @@ entity PI_DD is
       direct_selected      : out std_logic;
       direct_dataRead      : out std_logic_vector(31 downto 0) := (others => '0');
       direct_done          : out std_logic := '0';
+      direct_nodata        : out std_logic := '0'; -- answer to a write, direct_dataRead is not valid
 
       dma_addr             : in  unsigned(31 downto 0);
       dma_reg_selected     : out std_logic;
@@ -61,12 +62,12 @@ end entity;
 
 architecture arch of PI_DD is
 
-   constant DD_DISK_DDR_BASE     : unsigned(27 downto 0) := to_unsigned(16#6000000#, 28);
-   constant DD_IPL_DDR_BASE      : unsigned(27 downto 0) := to_unsigned(16#0C00000#, 28);
-   constant DD_DISK_HEAD_STRIDE  : unsigned(27 downto 0) := to_unsigned(16#3714000#, 28);
-   constant DD_DISK_BLOCK_STRIDE : unsigned(27 downto 0) := to_unsigned(16#0006000#, 28);
+   -- disk image: 0x6000000 + head * 0x3714000 + track * 0xC000 + block * 0x6000 + sector * 0x100, upper part in units of 0x2000
+   constant DD_DISK_DDR_BASE     : unsigned(14 downto 0) := to_unsigned(16#6000000# / 16#2000#, 15);
+   constant DD_DISK_HEAD_STRIDE  : unsigned(14 downto 0) := to_unsigned(16#3714000# / 16#2000#, 15);
+   constant DD_IPL_DDR_BASE      : unsigned(27 downto 22) := "000011"; -- 0xC00000
    constant DD_BAD_BLOCK_SENTINEL: std_logic_vector(63 downto 0) := x"DDDDDDDDDDDDDDDD";
-   constant DD_DIRTY_FLAG_OFFSET : unsigned(27 downto 0) := to_unsigned(16#5F00#, 28);
+   constant DD_DIRTY_SECTOR      : unsigned(6 downto 0) := to_unsigned(16#5F#, 7); -- the dirty flag is at offset 0x5F00, behind the last sector
    constant DD_DIRTY_MAGIC       : std_logic_vector(63 downto 0) := x"D1D1D1D1D1D1D1D1";
 
    -- Ares expresses these delays on the N64's 187.5 MHz system timeline.
@@ -99,7 +100,6 @@ architecture arch of PI_DD is
    );
    signal state : tState := IDLE;
 
-   signal direct_reg_offset    : unsigned(10 downto 0) := (others => '0');
    signal direct_ipl_half      : std_logic := '0';
 
    signal sector_addr_a     : std_logic_vector(4 downto 0) := (others => '0');
@@ -158,29 +158,35 @@ architecture arch of PI_DD is
    signal seek_pending      : std_logic := '0';
    signal seek_counter      : unsigned(27 downto 0) := (others => '0');
    signal seek_target       : unsigned(12 downto 0) := (others => '0');
-   signal load_addr         : unsigned(27 downto 0) := (others => '0');
-   signal load_count        : integer range 0 to 31 := 0;
-   signal load_total        : integer range 0 to 32 := 0;
-   signal store_addr        : unsigned(27 downto 0) := (others => '0');
-   signal store_count       : integer range 0 to 31 := 0;
+   signal block_addr        : unsigned(14 downto 0) := (others => '0'); -- load and store are never active at the same time
+   signal block_sector      : unsigned(6 downto 0) := (others => '0');
+   signal word_count        : unsigned(4 downto 0) := (others => '0');
+   signal disk_addr         : unsigned(27 downto 0);
+   signal current_sector_1  : unsigned(7 downto 0);
    signal store_next_sector : unsigned(7 downto 0) := (others => '0');
    signal store_set_data    : std_logic := '0';
    signal store_stop        : std_logic := '0';
    signal write_sector_ready: std_logic := '0';
-   signal dirty_addr        : unsigned(27 downto 0) := (others => '0');
+
+   -- register and sector buffer read, shared by CPU and DMA
+   signal read_offset       : unsigned(10 downto 0);
+   signal read_reg_offset   : unsigned(10 downto 0);
+   signal read_reg_data     : std_logic_vector(15 downto 0);
+   signal direct_word       : unsigned(1 downto 0) := (others => '0'); -- address of a direct read while waiting for the buffer
+   signal read_word         : unsigned(1 downto 0);
+   signal read_buffer       : std_logic_vector(15 downto 0);
+   signal read_buffer_next  : std_logic_vector(15 downto 0);
 
    subtype dd_byte is std_logic_vector(7 downto 0);
 
    function reg_selected(address : unsigned) return boolean is
    begin
-      return address >= to_unsigned(16#05000000#, address'length) and
-             address <  to_unsigned(16#05010000#, address'length);
+      return address(28 downto 16) = 13x"0500";
    end function;
 
    function ipl_selected(address : unsigned) return boolean is
    begin
-      return address >= to_unsigned(16#06000000#, address'length) and
-             address <  to_unsigned(16#06400000#, address'length);
+      return address(28 downto 22) = 7x"18"; -- 0x06000000 .. 0x063FFFFF
    end function;
 
    function bcd_increment(value : dd_byte) return dd_byte is
@@ -220,28 +226,21 @@ architecture arch of PI_DD is
       end case;
    end function;
 
-   function sector_ddr_address(
-      selected_head_track : unsigned(12 downto 0);
-      block_sel            : std_logic;
-      sector_num           : unsigned(7 downto 0)
+   -- start of a block in units of 0x2000
+   function block_ddr_address(
+      selected_head_track  : unsigned(12 downto 0);
+      block_sel            : std_logic
    ) return unsigned is
-      variable address  : unsigned(27 downto 0);
-      variable sector_i : unsigned(7 downto 0);
+      variable blocknr : unsigned(14 downto 0);
+      variable address : unsigned(14 downto 0);
    begin
-      sector_i := sector_num;
-      if sector_i >= to_unsigned(90, sector_i'length) then
-         sector_i := sector_i - to_unsigned(90, sector_i'length);
+      blocknr := "00" & selected_head_track(11 downto 0) & block_sel;
+      address := blocknr + (blocknr(13 downto 0) & '0'); -- 3 * 0x2000 for each block
+      if selected_head_track(12) = '1' then
+         address := address + (DD_DISK_DDR_BASE + DD_DISK_HEAD_STRIDE);
+      else
+         address := address + DD_DISK_DDR_BASE;
       end if;
-      if sector_i > to_unsigned(84, sector_i'length) then
-         sector_i := to_unsigned(84, sector_i'length);
-      end if;
-
-      address := DD_DISK_DDR_BASE
-         + ('0' & selected_head_track(11 downto 0) & 15x"0")
-         + ("00" & selected_head_track(11 downto 0) & 14x"0")
-         + (12x"0" & sector_i & 8x"0");
-      if selected_head_track(12) = '1' then address := address + DD_DISK_HEAD_STRIDE; end if;
-      if block_sel = '1' then address := address + DD_DISK_BLOCK_STRIDE; end if;
       return address;
    end function;
 
@@ -250,7 +249,7 @@ architecture arch of PI_DD is
       variable low_offset : unsigned(6 downto 0);
    begin
       reg_offset := offset;
-      if offset >= 11x"500" then
+      if offset(10 downto 8) >= 5 then
          low_offset := offset(6 downto 0);
          low_offset(0) := '0';
          reg_offset := 11x"500" + resize(low_offset, 11);
@@ -333,19 +332,36 @@ begin
    dma_ipl_done <= '1' when state = IPL_WAIT and service_enable = '0' and ddram_done = '1' else '0';
    dma_ipl_dataRead <= ddram_dataRead;
 
+   current_sector_1 <= current_sector + 1;
+
+   -- the dirty flag is written like word 0 of sector 0x5F
+   disk_addr(27 downto 13) <= block_addr + ("" & block_sector(6 downto 5));
+   disk_addr(12 downto  0) <= block_sector(4 downto 0) & word_count & "000";
+
+   -- direct accesses are only done while PI is idle and allows service, all other reads are from a DMA.
+   -- All registers are at a multiple of 4, so only one half of a 32 bit access can be a register
+   read_offset     <= direct_addr(10 downto 0) when (service_enable = '1') else dma_addr(10 downto 0);
+   read_reg_offset <= (read_offset(10 downto 2) + ("" & (read_offset(1) and service_enable))) & '0' & '0';
+
+   read_word       <= direct_word when (state = DIRECT_REG_READ_WAIT) else read_offset(2 downto 1);
+
    process(all)
-      variable offset : unsigned(10 downto 0);
    begin
-      offset := dma_addr(10 downto 0);
-      if offset >= 11x"400" and offset < 11x"500" then
-         case offset(2 downto 1) is
-            when "00" => dma_dataRead <= sector_data_out_b0;
-            when "01" => dma_dataRead <= sector_data_out_b1;
-            when "10" => dma_dataRead <= sector_data_out_b2;
-            when others => dma_dataRead <= sector_data_out_b3;
-         end case;
+      read_reg_data <= read_half(read_reg_offset);
+
+      case read_word is
+         when "00"   => read_buffer <= sector_data_out_b0; read_buffer_next <= sector_data_out_b1;
+         when "01"   => read_buffer <= sector_data_out_b1; read_buffer_next <= sector_data_out_b2;
+         when "10"   => read_buffer <= sector_data_out_b2; read_buffer_next <= sector_data_out_b3;
+         when others => read_buffer <= sector_data_out_b3; read_buffer_next <= x"0000";
+      end case;
+
+      if read_offset(10 downto 8) = "100" then
+         dma_dataRead <= read_buffer;
+      elsif read_offset(1) = '0' then
+         dma_dataRead <= read_reg_data;
       else
-         dma_dataRead <= read_half(offset);
+         dma_dataRead <= (others => '0');
       end if;
    end process;
 
@@ -353,50 +369,44 @@ begin
    -- response signals match the decision points of the former monolithic FSM.
    process(all)
       variable offset      : unsigned(10 downto 0);
-      variable direct_data : std_logic_vector(31 downto 0);
    begin
       direct_done     <= '0';
-      direct_dataRead <= (others => '0');
+      direct_nodata   <= '0';
       offset := direct_addr(10 downto 0);
+
+      -- only used together with direct_done
+      if state = IDLE then
+         if offset(1) = '0' then
+            direct_dataRead <= read_reg_data & x"0000";
+         else
+            direct_dataRead <= x"0000" & read_reg_data;
+         end if;
+      elsif state = DIRECT_REG_READ_WAIT then
+         direct_dataRead <= byteswap16(read_buffer) & byteswap16(read_buffer_next);
+      elsif direct_ipl_half = '0' then
+         direct_dataRead <= ddram_dataRead(7 downto 0) & ddram_dataRead(15 downto 8) &
+                            ddram_dataRead(23 downto 16) & ddram_dataRead(31 downto 24);
+      else
+         direct_dataRead <= ddram_dataRead(39 downto 32) & ddram_dataRead(47 downto 40) &
+                            ddram_dataRead(55 downto 48) & ddram_dataRead(63 downto 56);
+      end if;
 
       case state is
          when IDLE =>
             if direct_read = '1' and direct_selected = '1' and service_enable = '1' and
                reg_selected(direct_addr(28 downto 0)) and
-               not (offset >= 11x"400" and offset < 11x"500") then
-               direct_dataRead <= read_half(offset) & read_half(offset + 2);
+               not (offset(10 downto 8) = "100") then
                direct_done <= '1';
             elsif direct_write = '1' and direct_selected = '1' and service_enable = '1' then
-               direct_done <= '1';
+               direct_done   <= '1';
+               direct_nodata <= '1';
             end if;
 
          when DIRECT_REG_READ_WAIT =>
-            direct_data := (others => '0');
-            if direct_reg_offset(1) = '0' then
-               if direct_reg_offset(2) = '0' then
-                  direct_data := byteswap16(sector_data_out_b0) & byteswap16(sector_data_out_b1);
-               else
-                  direct_data := byteswap16(sector_data_out_b2) & byteswap16(sector_data_out_b3);
-               end if;
-            else
-               if direct_reg_offset(2) = '0' then
-                  direct_data := byteswap16(sector_data_out_b1) & byteswap16(sector_data_out_b2);
-               else
-                  direct_data := byteswap16(sector_data_out_b3) & x"0000";
-               end if;
-            end if;
-            direct_dataRead <= direct_data;
             direct_done <= '1';
 
          when IPL_WAIT =>
             if service_enable = '1' and ddram_done = '1' then
-               if direct_ipl_half = '0' then
-                  direct_dataRead <= ddram_dataRead(7 downto 0) & ddram_dataRead(15 downto 8) &
-                                     ddram_dataRead(23 downto 16) & ddram_dataRead(31 downto 24);
-               else
-                  direct_dataRead <= ddram_dataRead(39 downto 32) & ddram_dataRead(47 downto 40) &
-                                     ddram_dataRead(55 downto 48) & ddram_dataRead(63 downto 56);
-               end if;
                direct_done <= '1';
             end if;
 
@@ -405,9 +415,17 @@ begin
    end process;
 
    process(clk1x)
+   begin
+      if rising_edge(clk1x) then
+         if state = IDLE then direct_word <= direct_addr(2 downto 1); end if;
+      end if;
+   end process;
+
+   process(clk1x)
       variable offset          : unsigned(10 downto 0);
       variable write_data      : std_logic_vector(15 downto 0);
       variable next_sector     : unsigned(7 downto 0);
+      variable buffer_sector   : unsigned(7 downto 0);
       variable block_sel       : std_logic;
       variable start_sector    : unsigned(7 downto 0);
       variable request_user    : std_logic;
@@ -420,6 +438,18 @@ begin
       variable rtc_year        : dd_byte;
       variable rtc_month_days  : dd_byte;
       variable rtc_seed_applied: boolean;
+      variable rtc_load        : std_logic_vector(2 downto 0); -- minute+second, day+hour, year+month
+      variable rtc_load_data   : std_logic_vector(47 downto 0);
+      -- timers, the load value is added to 0 so that only one adder is needed
+      variable seek_load       : std_logic;
+      variable seek_count      : std_logic;
+      variable seek_base       : unsigned(27 downto 0);
+      variable seek_add        : unsigned(27 downto 0);
+      variable advance_load    : std_logic;
+      variable advance_start   : std_logic;
+      variable advance_count   : std_logic;
+      variable advance_base    : unsigned(14 downto 0);
+      variable advance_add     : unsigned(14 downto 0);
    begin
       if rising_edge(clk1x) then
          sector_wren_a <= '0';
@@ -442,10 +472,7 @@ begin
             motor_started <= '0';
             index_lock <= '0';
             data_reg <= (others => '0');
-            rtc_year_month <= x"9601";
-            rtc_day_hour <= x"0100";
-            rtc_minute_second <= x"0000";
-            rtc_seeded <= '0';
+            rtc_seeded <= '0'; -- the time is loaded in the first clock after reset
             cmd_pending <= '0';
             cmd_interrupt <= '0';
             bm_interrupt <= '0';
@@ -468,21 +495,25 @@ begin
             seek_pending <= '0';
             seek_counter <= (others => '0');
             seek_target <= (others => '0');
-            load_addr <= (others => '0');
-            load_count <= 0;
-            load_total <= 0;
-            store_addr <= (others => '0');
-            store_count <= 0;
+            block_addr <= (others => '0');
+            block_sector <= (others => '0');
+            word_count <= (others => '0');
             store_next_sector <= (others => '0');
             store_set_data <= '0';
             store_stop <= '0';
             write_sector_ready <= '0';
-            dirty_addr <= (others => '0');
 
          elsif ce = '1' then
             ddram_request <= '0';
             ddram_rnw <= '1';
             ddram_writeMask <= (others => '0');
+
+            rtc_load      := "000";
+            seek_load     := '0';
+            seek_count    := '0';
+            advance_load  := '0';
+            advance_start := '0';
+            advance_count := '0';
 
             disk_inserted <= diskAvailable;
             if diskAvailable = '1' and disk_available_d = '0' then
@@ -499,7 +530,6 @@ begin
                bm_blocks <= '0';
                bm_reset_latched <= '0';
                sector_advance_pending <= '0';
-               sector_advance_counter <= (others => '0');
                write_sector_ready <= '0';
             end if;
             disk_available_d <= diskAvailable;
@@ -511,9 +541,7 @@ begin
 
             if rtc_seeded = '0' then
                -- Main sends a complete BCD RTC value before releasing reset.
-               rtc_minute_second <= hpsRTC(15 downto 0);
-               rtc_day_hour <= hpsRTC(31 downto 16);
-               rtc_year_month <= hpsRTC(47 downto 32);
+               rtc_load   := "111";
                rtc_seeded <= '1';
                rtc_seed_applied := true;
             end if;
@@ -577,17 +605,17 @@ begin
                   head_retracted <= '0';
                   spindle_stopped <= '0';
                else
-                  seek_counter <= seek_counter - 1;
+                  seek_count := '1';
                end if;
             end if;
 
             if sector_advance_pending = '1' and sector_advance_counter /= 0 then
-               sector_advance_counter <= sector_advance_counter - 1;
+               advance_count := '1';
             end if;
 
             if dma_read_prepare = '1' then
                offset := dma_addr(10 downto 0);
-               if offset >= 11x"400" and offset < 11x"500" then
+               if offset(10 downto 8) = "100" then
                   sector_addr_b <= std_logic_vector(offset(7 downto 3));
                end if;
             end if;
@@ -597,13 +625,13 @@ begin
                if is_cmd_status_offset(offset) and bm_interrupt = '1' then
                   bm_interrupt <= '0';
                   sector_advance_pending <= '1';
-                  sector_advance_counter <= DD_BM_NEXT_DELAY_CLK1X;
+                  advance_load := '1';
                end if;
             end if;
 
             if dma_write = '1' then
                offset := dma_addr(10 downto 0);
-               if offset >= 11x"400" and offset < 11x"500" then
+               if offset(10 downto 8) = "100" then
                   sector_addr_b <= std_logic_vector(offset(7 downto 3));
                   sector_data_in_b0 <= dma_dataWrite;
                   sector_data_in_b1 <= dma_dataWrite;
@@ -624,7 +652,7 @@ begin
                   if dma_ipl_start = '1' then
                      ddram_request <= '1';
                      ddram_rnw <= '1';
-                     ddram_address <= DD_IPL_DDR_BASE + (6x"0" & dma_addr(21 downto 3) & "000");
+                     ddram_address <= DD_IPL_DDR_BASE & dma_addr(21 downto 3) & "000";
                      state <= IPL_WAIT;
 
                   elsif service_enable = '1' and service_due(sector_advance_pending,
@@ -646,14 +674,17 @@ begin
                            start_sector := current_sector - DD_SECTOR_BLOCK_BASE;
                         end if;
 
+                        block_addr <= block_ddr_address(head_track, block_sel);
+                        word_count <= (others => '0');
+                        -- a write stores the sector before the current one
+                        buffer_sector := start_sector - ("" & not bm_read_mode);
+                        block_sector  <= buffer_sector(6 downto 0);
+
                         if bm_read_mode = '1' then
                            if start_sector < DD_SECTOR_USER_END then
-                              load_addr <= sector_ddr_address(head_track, block_sel, start_sector);
-                              load_count <= 0;
-                              load_total <= 32;
                               state <= LOAD_REQ;
                            elsif start_sector < DD_SECTOR_C2_LAST then
-                              current_sector <= current_sector + 1;
+                              current_sector <= current_sector_1;
                               bm_interrupt <= '1';
                            elsif start_sector = DD_SECTOR_C2_LAST then
                               bm_transfer_c2 <= '1';
@@ -672,7 +703,7 @@ begin
                         else
                            request_user := '0';
                            request_stop := '0';
-                           next_sector := current_sector + 1;
+                           next_sector := current_sector_1;
                            if start_sector <= DD_SECTOR_USER_END then request_user := '1'; end if;
                            if start_sector >= DD_SECTOR_USER_END then
                               if bm_blocks = '1' then
@@ -687,9 +718,6 @@ begin
                            end if;
                            if start_sector > 0 and start_sector <= DD_SECTOR_USER_END and diskAvailable = '1' then
                               write_sector_ready <= '0';
-                              store_addr <= sector_ddr_address(head_track, block_sel, start_sector - 1);
-                              dirty_addr <= sector_ddr_address(head_track, block_sel, to_unsigned(0, 8)) + DD_DIRTY_FLAG_OFFSET;
-                              store_count <= 0;
                               store_next_sector <= next_sector;
                               store_set_data <= request_user;
                               store_stop <= request_stop;
@@ -708,21 +736,20 @@ begin
                   elsif direct_read = '1' and direct_selected = '1' and service_enable = '1' then
                      offset := direct_addr(10 downto 0);
                      if reg_selected(direct_addr(28 downto 0)) then
-                        if offset >= 11x"400" and offset < 11x"500" then
-                           direct_reg_offset <= offset;
+                        if offset(10 downto 8) = "100" then
                            sector_addr_b <= std_logic_vector(offset(7 downto 3));
                            state <= DIRECT_REG_READ;
                         else
                            if is_cmd_status_offset(offset) and bm_interrupt = '1' then
                               bm_interrupt <= '0';
                               sector_advance_pending <= '1';
-                              sector_advance_counter <= DD_BM_NEXT_DELAY_CLK1X;
+                              advance_load := '1';
                            end if;
                         end if;
                      else
                         ddram_request <= '1';
                         ddram_rnw <= '1';
-                        ddram_address <= DD_IPL_DDR_BASE + (6x"0" & direct_addr(21 downto 3) & "000");
+                        ddram_address <= DD_IPL_DDR_BASE & direct_addr(21 downto 3) & "000";
                         direct_ipl_half <= direct_addr(2);
                         state <= IPL_WAIT;
                      end if;
@@ -730,7 +757,7 @@ begin
                   elsif direct_write = '1' and direct_selected = '1' and service_enable = '1' then
                      offset := direct_addr(10 downto 0);
                      if reg_selected(direct_addr(28 downto 0)) then
-                        if offset >= 11x"400" and offset < 11x"500" then
+                        if offset(10 downto 8) = "100" then
                         sector_addr_b <= std_logic_vector(offset(7 downto 3));
                         sector_data_in_b0 <= byteswap16(direct_dataWrite(31 downto 16));
                         sector_data_in_b1 <= byteswap16(direct_dataWrite(15 downto 0));
@@ -758,9 +785,8 @@ begin
                                     spindle_stopped <= '0';
                                     if motor_started = '0' then
                                        motor_started <= '1';
-                                       seek_counter <= DD_SEEK_SPINUP_DELAY_CLK1X;
-                                    else seek_counter <= DD_SEEK_DELAY_CLK1X;
                                     end if;
+                                    seek_load := '1';
                                  when x"03" | x"05" =>
                                     seek_pending <= '0';
                                     head_track <= (others => '0');
@@ -784,9 +810,9 @@ begin
                                     spindle_stopped <= '0';
                                  when x"0E" => index_lock <= '1';
                                  when x"1B" => data_reg <= x"0000";
-                                 when x"0F" => rtc_year_month <= data_reg; rtc_seeded <= '1';
-                                 when x"10" => rtc_day_hour <= data_reg; rtc_seeded <= '1';
-                                 when x"11" => rtc_minute_second <= data_reg; rtc_seeded <= '1';
+                                 when x"0F" => rtc_load(2) := '1';
+                                 when x"10" => rtc_load(1) := '1';
+                                 when x"11" => rtc_load(0) := '1';
                                  when x"12" => data_reg <= rtc_year_month;
                                  when x"13" => data_reg <= rtc_day_hour;
                                  when x"14" => data_reg <= rtc_minute_second;
@@ -807,7 +833,6 @@ begin
                                  bm_transfer_c2 <= '0';
                                  bm_micro_error <= '0';
                                  sector_advance_pending <= '0';
-                                 sector_advance_counter <= (others => '0');
                                  write_sector_ready <= '0';
                               end if;
                               if write_data(15) = '1' then
@@ -815,7 +840,8 @@ begin
                                     bm_running <= '1';
                                     write_sector_ready <= '0';
                                     sector_advance_pending <= '1';
-                                    sector_advance_counter <= DD_BM_START_DELAY_CLK1X;
+                                    advance_load  := '1';
+                                    advance_start := '1';
                                  else
                                     bm_micro_error <= '1';
                                     bm_interrupt <= '1';
@@ -841,7 +867,6 @@ begin
                                  bm_c1_single <= '0';
                                  bm_c1_double <= '0';
                                  sector_advance_pending <= '0';
-                                 sector_advance_counter <= (others => '0');
                                  write_sector_ready <= '0';
                               end if;
                            when 16#528# => sector_size <= unsigned(write_data(7 downto 0));
@@ -865,7 +890,7 @@ begin
                when LOAD_REQ =>
                   if diskAvailable = '1' then
                      ddram_request <= '1';
-                     ddram_address <= load_addr + to_unsigned(load_count * 8, 28);
+                     ddram_address <= disk_addr;
                      state <= LOAD_WAIT;
                   else
                      bm_micro_error <= '1';
@@ -876,16 +901,16 @@ begin
 
                when LOAD_WAIT =>
                   if ddram_done = '1' then
-                     sector_addr_a <= std_logic_vector(to_unsigned(load_count, sector_addr_a'length));
+                     sector_addr_a <= std_logic_vector(word_count);
                      sector_data_a0 <= ddram_dataRead(15 downto 0);
                      sector_data_a1 <= ddram_dataRead(31 downto 16);
                      sector_data_a2 <= ddram_dataRead(47 downto 32);
                      sector_data_a3 <= ddram_dataRead(63 downto 48);
                      sector_wren_a <= '1';
-                     if load_count + 1 >= load_total then
-                        next_sector := current_sector + 1;
-                        current_sector <= next_sector;
-                        if load_count = 31 and ddram_dataRead = DD_BAD_BLOCK_SENTINEL then
+                     word_count <= word_count + 1;
+                     if word_count = 31 then
+                        current_sector <= current_sector_1;
+                        if ddram_dataRead = DD_BAD_BLOCK_SENTINEL then
                            bm_c1_single <= '1';
                            bm_c1_double <= '1';
                         end if;
@@ -893,13 +918,12 @@ begin
                         bm_interrupt <= '1';
                         state <= IDLE;
                      else
-                        load_count <= load_count + 1;
                         state <= LOAD_REQ;
                      end if;
                   end if;
 
                when STORE_READ =>
-                  sector_addr_a <= std_logic_vector(to_unsigned(store_count, sector_addr_a'length));
+                  sector_addr_a <= std_logic_vector(word_count);
                   state <= STORE_REQ;
 
                when STORE_REQ => state <= STORE_ISSUE;
@@ -907,33 +931,37 @@ begin
                when STORE_ISSUE =>
                   ddram_request <= '1';
                   ddram_rnw <= '0';
-                  ddram_address <= store_addr + to_unsigned(store_count * 8, 28);
+                  ddram_address <= disk_addr;
                   ddram_writeMask <= x"FF";
                   ddram_dataWrite <= sector_data_out_a3 & sector_data_out_a2 & sector_data_out_a1 & sector_data_out_a0;
                   state <= STORE_WAIT;
 
                when STORE_WAIT =>
                   ddram_rnw <= '0';
-                  ddram_address <= store_addr + to_unsigned(store_count * 8, 28);
+                  ddram_address <= disk_addr;
                   ddram_writeMask <= x"FF";
                   ddram_dataWrite <= sector_data_out_a3 & sector_data_out_a2 & sector_data_out_a1 & sector_data_out_a0;
                   if ddram_done = '1' then
-                     if store_count = 31 then state <= DIRTY_WRITE;
-                     else store_count <= store_count + 1; state <= STORE_READ;
+                     word_count <= word_count + 1;
+                     if word_count = 31 then
+                        state <= DIRTY_WRITE;
+                        block_sector <= DD_DIRTY_SECTOR;
+                     else
+                        state <= STORE_READ;
                      end if;
                   end if;
 
                when DIRTY_WRITE =>
                   ddram_request <= '1';
                   ddram_rnw <= '0';
-                  ddram_address <= dirty_addr;
+                  ddram_address <= disk_addr;
                   ddram_writeMask <= x"FF";
                   ddram_dataWrite <= DD_DIRTY_MAGIC;
                   state <= DIRTY_WAIT;
 
                when DIRTY_WAIT =>
                   ddram_rnw <= '0';
-                  ddram_address <= dirty_addr;
+                  ddram_address <= disk_addr;
                   ddram_writeMask <= x"FF";
                   ddram_dataWrite <= DD_DIRTY_MAGIC;
                   if ddram_done = '1' then
@@ -946,6 +974,40 @@ begin
                      state <= IDLE;
                   end if;
             end case;
+
+            -- RTC: seed or value from a command
+            if rtc_seeded = '0' then
+               rtc_load_data := hpsRTC(47 downto 0);
+            else
+               rtc_load_data := data_reg & data_reg & data_reg;
+            end if;
+            if rtc_load(0) = '1' then rtc_minute_second <= rtc_load_data(15 downto  0); end if;
+            if rtc_load(1) = '1' then rtc_day_hour      <= rtc_load_data(31 downto 16); end if;
+            if rtc_load(2) = '1' then rtc_year_month    <= rtc_load_data(47 downto 32); end if;
+
+            seek_base := seek_counter;
+            seek_add  := (others => '1');
+            if seek_load = '1' then
+               seek_base := (others => '0');
+               if motor_started = '0' then seek_add := DD_SEEK_SPINUP_DELAY_CLK1X;
+               else seek_add := DD_SEEK_DELAY_CLK1X;
+               end if;
+            end if;
+            if seek_load = '1' or seek_count = '1' then
+               seek_counter <= seek_base + seek_add;
+            end if;
+
+            advance_base := sector_advance_counter;
+            advance_add  := (others => '1');
+            if advance_load = '1' then
+               advance_base := (others => '0');
+               if advance_start = '1' then advance_add := DD_BM_START_DELAY_CLK1X;
+               else advance_add := DD_BM_NEXT_DELAY_CLK1X;
+               end if;
+            end if;
+            if advance_load = '1' or advance_count = '1' then
+               sector_advance_counter <= advance_base + advance_add;
+            end if;
          end if;
       end if;
    end process;

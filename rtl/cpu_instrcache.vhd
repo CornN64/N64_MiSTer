@@ -49,14 +49,23 @@ end entity;
 
 architecture arch of cpu_instrcache is
 
+   -- cached addresses are either unmapped (upper 3 bits = 100) or mapped by the TLB (upper 3 bits = 000), so bits 30 and 29 are not stored
+   -- -> tag + valid have 19 bits. With more than 20 bits every tag ram would need twice the amount of MLABs!
+   constant TAGBITS : integer := 18;
+   
+   function addrToTag(addr : unsigned(31 downto 0)) return std_logic_vector is
+   begin
+      return addr(31) & std_logic_vector(addr(28 downto 12));
+   end function;
+
    -- tags
    signal tag_address_a    : std_logic_vector(8 downto 0) := (others => '0');
-   signal tag_data_a       : std_logic_vector(20 downto 0) := (others => '0');
+   signal tag_data_a       : std_logic_vector(TAGBITS downto 0) := (others => '0');
    signal tag_wren_a       : std_logic := '0';
    signal tag_address_b1   : std_logic_vector(8 downto 0);
    signal tag_address_b2   : std_logic_vector(8 downto 0);
-   signal tag_q_b1         : std_logic_vector(20 downto 0);
-   signal tag_q_b2         : std_logic_vector(20 downto 0);
+   signal tag_q_b1         : std_logic_vector(TAGBITS downto 0);
+   signal tag_q_b2         : std_logic_vector(TAGBITS downto 0);
    signal fill_addrTag_sav : unsigned(13 downto 0) := (others => '0');
 
 
@@ -89,7 +98,7 @@ begin
    itagram1 : entity mem.RamMLAB
    generic map
    (
-      width      => 21, -- 20 bits(31..12) of address + 1 bit valid
+      width      => TAGBITS + 1, -- tag + 1 bit valid
       widthad    => 9
    )
    port map
@@ -103,12 +112,12 @@ begin
    );
    
    tag_address_b1 <= std_logic_vector(read_addr1(13 downto 5));
-   read_hit1      <= '1' when (unsigned(tag_q_b1(19 downto 0)) = read_addrCompare1(31 downto 12) and tag_q_b1(20) = '1') else '0';
+   read_hit1      <= '1' when (tag_q_b1(TAGBITS - 1 downto 0) = addrToTag(read_addrCompare1) and tag_q_b1(TAGBITS) = '1') else '0';
    
    itagram2 : entity mem.RamMLAB
    generic map
    (
-      width      => 21, -- 20 bits(31..12) of address + 1 bit valid
+      width      => TAGBITS + 1, -- tag + 1 bit valid
       widthad    => 9
    )
    port map
@@ -122,7 +131,7 @@ begin
    );
    
    tag_address_b2 <= std_logic_vector(read_addr2(13 downto 5));
-   read_hit2      <= '1' when (unsigned(tag_q_b2(19 downto 0)) = read_addrCompare2(31 downto 12) and tag_q_b2(20) = '1') else '0';
+   read_hit2      <= '1' when (tag_q_b2(TAGBITS - 1 downto 0) = addrToTag(read_addrCompare2) and tag_q_b2(TAGBITS) = '1') else '0';
 
    --------- data
    
@@ -213,7 +222,8 @@ begin
                   -- data and address are only used together with tag_wren_a -> don't depend on CacheCommandEna
                   tag_address_a <= std_logic_vector(CacheCommandAddr(13 downto 5));
                   if (CacheCommand(3) = '1') then
-                     tag_data_a  <= TagLo_Valid & std_logic_vector(TagLo_Addr(19 downto 0));
+                     -- an address with bit 30 or 29 can never match
+                     tag_data_a  <= (TagLo_Valid and (not TagLo_Addr(18)) and (not TagLo_Addr(17))) & addrToTag(TagLo_Addr(19 downto 0) & x"000");
                   else
                      tag_data_a  <= (others => '0');
                   end if;
@@ -240,7 +250,7 @@ begin
                   if (ram_done = '1') then
                      state          <= IDLE;
                      tag_wren_a     <= '1';
-                     tag_data_a     <= '1' & std_logic_vector(fill_addrData(31 downto 12));
+                     tag_data_a     <= '1' & addrToTag(fill_addrData);
                      tag_address_a  <= std_logic_vector(fill_addrTag_sav(13 downto 5));
                      fill_done      <= '1'; 
                   end if;

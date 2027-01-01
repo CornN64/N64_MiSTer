@@ -111,28 +111,6 @@ end entity;
 
 architecture arch of VI_videoout is
 
-   function to_unsigned(a : string) return unsigned is
-      variable ret : unsigned(a'length*8-1 downto 0);
-   begin
-      for i in 1 to a'length loop
-         ret((a'length - i)*8+7 downto (a'length - i)*8) := to_unsigned(character'pos(a(i)), 8);
-      end loop;
-      return ret;
-   end function to_unsigned;
-   
-   function conv_number(a : unsigned) return unsigned is
-      variable ret : unsigned((a'length * 2) -1 downto 0);
-   begin
-      for i in 0 to (a'length / 4)-1 loop
-         if (a(((i * 4) + 3) downto (i * 4)) < 10) then
-            ret(((i * 8) + 7) downto (i * 8)) := resize(a(((i * 4) + 3) downto (i * 4)), 8) + 16#30#;
-         else
-            ret(((i * 8) + 7) downto (i * 8)) := resize(a(((i * 4) + 3) downto (i * 4)), 8) + 16#37#;
-         end if;
-      end loop;
-      return ret;
-   end function conv_number;
-
    signal videoout_settings       : tvideoout_settings;
    signal videoout_reports        : tvideoout_reports;
    signal videoout_out            : tvideoout_out; 
@@ -215,14 +193,6 @@ architecture arch of VI_videoout is
    
    signal overlay_data        : std_logic_vector(23 downto 0);
    signal overlay_ena         : std_logic;
-   
-   signal fpstext             : unsigned(15 downto 0);
-   signal overlay_fps_data    : std_logic_vector(23 downto 0);
-   signal overlay_fps_ena     : std_logic;
-   
-   signal errortext           : unsigned(63 downto 0);
-   signal overlay_error_data  : std_logic_vector(23 downto 0);
-   signal overlay_error_ena   : std_logic;   
    
 begin 
 
@@ -613,48 +583,20 @@ begin
    );  
    
    -- texts
-   fpstext( 7 downto 0) <= resize(fpscountBCD(3 downto 0), 8) + 16#30#;
-   fpstext(15 downto 8) <= resize(fpscountBCD(7 downto 4), 8) + 16#30#;
-   
-   ioverlayFPS : entity work.VI_overlay generic map (2, 4, 16, x"0000FF")
+   ioverlay : entity work.VI_overlay generic map (4, 16, 44, x"0000FF")
    port map
    (
       clk                    => clkvid,
       ce                     => videoout_out.ce,
-      ena                    => fpscountOn,                    
+      fps_ena                => fpscountOn,
+      fps_digits             => fpscountBCD,
+      error_ena              => errorEna,
+      error_digits           => errorCode,
       i_pixel_out_x          => to_integer(overlay_xpos),
       i_pixel_out_y          => to_integer(overlay_ypos),
-      o_pixel_out_data       => overlay_fps_data,
-      o_pixel_out_ena        => overlay_fps_ena,
-      textstring             => fpstext
+      o_pixel_out_data       => overlay_data,
+      o_pixel_out_ena        => overlay_ena
    );
-   
-   errortext( 7 downto  0) <= resize(errorCode( 3 downto  0), 8) + 16#30# when (errorCode( 3 downto  0) < 10) else resize(errorCode( 3 downto  0), 8) + 16#37#;
-   errortext(15 downto  8) <= resize(errorCode( 7 downto  4), 8) + 16#30# when (errorCode( 7 downto  4) < 10) else resize(errorCode( 7 downto  4), 8) + 16#37#;
-   errortext(23 downto 16) <= resize(errorCode(11 downto  8), 8) + 16#30# when (errorCode(11 downto  8) < 10) else resize(errorCode(11 downto  8), 8) + 16#37#;
-   errortext(31 downto 24) <= resize(errorCode(15 downto 12), 8) + 16#30# when (errorCode(15 downto 12) < 10) else resize(errorCode(15 downto 12), 8) + 16#37#;
-   errortext(39 downto 32) <= resize(errorCode(19 downto 16), 8) + 16#30# when (errorCode(19 downto 16) < 10) else resize(errorCode(19 downto 16), 8) + 16#37#;
-   errortext(47 downto 40) <= resize(errorCode(23 downto 20), 8) + 16#30# when (errorCode(23 downto 20) < 10) else resize(errorCode(23 downto 20), 8) + 16#37#;
-   errortext(55 downto 48) <= resize(errorCode(27 downto 24), 8) + 16#30# when (errorCode(27 downto 24) < 10) else resize(errorCode(27 downto 24), 8) + 16#37#;
-   errortext(63 downto 56) <= resize(errorCode(31 downto 28), 8) + 16#30# when (errorCode(31 downto 28) < 10) else resize(errorCode(31 downto 28), 8) + 16#37#;
-   ioverlayError : entity work.VI_overlay generic map (9, 4, 44, x"0000FF")
-   port map
-   (
-      clk                    => clkvid,
-      ce                     => videoout_out.ce,
-      ena                    => errorEna,                    
-      i_pixel_out_x          => to_integer(overlay_xpos),
-      i_pixel_out_y          => to_integer(overlay_ypos),
-      o_pixel_out_data       => overlay_error_data,
-      o_pixel_out_ena        => overlay_error_ena,
-      textstring             => x"45" & errortext
-   ); 
-   
-   overlay_ena <= overlay_fps_ena or overlay_error_ena;
-   
-   overlay_data <= overlay_fps_data   when (overlay_fps_ena = '1') else
-                   overlay_error_data when (overlay_error_ena = '1') else
-                   (others => '0');
    
 end architecture;
 

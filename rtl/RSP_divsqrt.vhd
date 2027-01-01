@@ -12,7 +12,9 @@ entity RSP_divsqrt is
       clk1x                 : in  std_logic;
       
       CalcNew               : in  std_logic;
-      CalcType              : in  VECTOR_CALCTYPE;
+      CalcValid             : in  std_logic; -- VRCP, VRCPL, VSRQ, VSRQL
+      CalcHigh              : in  std_logic; -- VRCPH, VRSQH
+      CalcSqrt              : in  std_logic;
       CalcSingle            : in  std_logic; -- VRCP, VSRQ
       CalcValue             : in  std_logic_vector(15 downto 0);
       
@@ -24,11 +26,14 @@ end entity;
 architecture arch of RSP_divsqrt is
          
    -- stage 3   
-   signal inputData     : signed(31 downto 0);
-   signal inputXOR      : signed(31 downto 0);
-   signal inputAdjust   : signed(31 downto 0);
+   signal useHigh       : std_logic;
+   signal inputSign     : std_logic;
+   signal inputXOR      : unsigned(31 downto 0);
+   signal increment     : std_logic;
+   signal inputAdjust   : unsigned(31 downto 0);
    signal clz_result    : unsigned(4 downto 0);
-   signal shifted       : signed(31 downto 0);
+   signal shiftedCoarse : unsigned(31 downto 0);
+   signal shifted       : unsigned(31 downto 0);
    signal index_rom     : unsigned(9 downto 0);
 
    -- regs
@@ -63,39 +68,55 @@ begin
 --############################### stage 3
 --##############################################################
    
-   inputData <= resize(signed(CalcValue), 32) when (CalcSingle = '1' or DivDP = '0') else
-                DivIn & signed(CalcValue);
- 
-   inputXOR <= inputData xor (0 to 31 => inputData(31));
- 
-   inputAdjust <= inputXOR + 1 when (inputData > -32768 and inputData(31) = '1') else
-                  inputXOR;
+   useHigh   <= DivDP and (not CalcSingle);
+   inputSign <= DivIn(15) when (useHigh = '1') else CalcValue(15);
    
+   inputXOR(31 downto 16) <= (unsigned(DivIn) xor (0 to 15 => inputSign)) when (useHigh = '1') else (others => '0');
+   inputXOR(15 downto  0) <= unsigned(CalcValue) xor (0 to 15 => inputSign);
+   
+   -- two's complement only for values from -32768 to -1, so the carry never leaves the lower half. Result for -32768 is unused
+   increment <= '1' when (inputSign = '1' and inputXOR(31 downto 15) = 0) else '0';
+   
+   inputAdjust(31 downto 16) <= inputXOR(31 downto 16);
+   inputAdjust(15 downto  0) <= inputXOR(15 downto 0) + ("" & increment);
+   
+   -- normalize: first shift by multiples of 4, then by 0..3
    process (all)
+      variable coarse : unsigned(2 downto 0);
+      variable fine   : unsigned(1 downto 0);
    begin
    
-      clz_result <= (others => '0');
-      for i in 0 to 31 loop
-         if (inputAdjust(i) = '1') then
-            clz_result <= to_unsigned(31 - i, 5);
+      coarse := (others => '0');
+      for i in 0 to 7 loop
+         if (inputAdjust(i * 4 + 3 downto i * 4) /= 0) then
+            coarse := to_unsigned(7 - i, 3);
          end if;
       end loop;
       
+      shiftedCoarse <= inputAdjust sll (to_integer(coarse) * 4);
+      
+      fine := "11";
+      if    (shiftedCoarse(31) = '1') then fine := "00";
+      elsif (shiftedCoarse(30) = '1') then fine := "01";
+      elsif (shiftedCoarse(29) = '1') then fine := "10";
+      end if;
+      
+      shifted    <= shiftedCoarse sll to_integer(fine);
+      clz_result <= coarse & fine;
+      
    end process;
    
-   shifted <= inputAdjust sll to_integer(clz_result);
-   
-   index_rom <= '1' & (not clz_result(0)) & unsigned(shifted(30 downto 23)) when (CalcType = VCALC_VSRQ or CalcType = VCALC_VSRQL) else
-                '0' & unsigned(shifted(30 downto 22));
+   index_rom <= '1' & (not clz_result(0)) & shifted(30 downto 23) when (CalcSqrt = '1') else
+                '0' & shifted(30 downto 22);
    
    process (clk1x)
    begin
       if (rising_edge(clk1x)) then
       
          writebackEna   <= '0';
-         mask           <= inputData(31);
+         mask           <= inputSign;
          
-         if (CalcType = VCALC_VRCP or CalcType = VCALC_VRCPL) then
+         if (CalcSqrt = '0') then
             outshift    <= 31 - to_integer(clz_result);
          else
             outshift    <= (31 - to_integer(clz_result)) / 2;
@@ -103,28 +124,24 @@ begin
       
          if (CalcNew = '1') then
          
-            case (CalcType) is
-         
-               when VCALC_VRCP | VCALC_VRCPL | VCALC_VSRQ | VCALC_VSRQL =>
-                  writebackEna     <= '1';
-                  DivDP            <= '0';
-                  if (inputAdjust = 0) then
-                     outputSelect <= OUTPUT_DIVZERO;
-                  elsif (inputData = -32768) then
-                     outputSelect <= OUTPUT_DIVMIN;
-                  else
-                     outputSelect <= OUTPUT_CALC;
-                  end if;
+            if (CalcValid = '1') then
+               writebackEna     <= '1';
+               DivDP            <= '0';
+               if (inputSign = '0' and inputXOR = 0) then
+                  outputSelect <= OUTPUT_DIVZERO;
+               elsif (increment = '1' and inputAdjust(15) = '1') then -- -32768
+                  outputSelect <= OUTPUT_DIVMIN;
+               else
+                  outputSelect <= OUTPUT_CALC;
+               end if;
+            end if;
 
-               when VCALC_VRCPH | VCALC_VRSQH =>
-                  writebackEna     <= '1';
-                  DivDP            <= '1';
-                  DivIn            <= signed(CalcValue);
-                  outputSelect     <= OUTPUT_HI;
-
-               when others => null;
-         
-            end case;
+            if (CalcHigh = '1') then
+               writebackEna     <= '1';
+               DivDP            <= '1';
+               DivIn            <= signed(CalcValue);
+               outputSelect     <= OUTPUT_HI;
+            end if;
          
          end if;
          

@@ -26,8 +26,12 @@ architecture arch of RDP_RGBACorrection is
    signal dyshifted   : tcolor_s18;
 
    type tcolor_s20 is array(0 to 3) of signed(19 downto 0);
-   signal add_x : tcolor_s20;
-   signal add_y : tcolor_s20;   
+   signal add_x1 : tcolor_s20;
+   signal add_x2 : tcolor_s20;
+   signal add_x  : tcolor_s20;
+   signal add_y1 : tcolor_s20;
+   signal add_y2 : tcolor_s20;
+   signal add_y  : tcolor_s20;   
    
    type tcolor_s21 is array(0 to 3) of signed(20 downto 0);
    signal add   : tcolor_s21;   
@@ -67,21 +71,18 @@ begin
       
       for i in 0 to 3 loop
       
-         case (offX) is
-            when "00" => add_x(i) <= (others => '0');
-            when "01" => add_x(i) <= resize(dxshifted(i), 20);
-            when "10" => add_x(i) <= resize(dxshifted(i) & '0', 20);
-            when "11" => add_x(i) <= resize(dxshifted(i) & '0', 20) + resize(dxshifted(i), 20);
-            when others => null;
-         end case;
+         -- * 0..3 with one adder
+         add_x1(i) <= (others => '0');
+         if (offX(0) = '1') then add_x1(i) <= resize(dxshifted(i), 20); end if;
+         add_x2(i) <= (others => '0');
+         if (offX(1) = '1') then add_x2(i) <= resize(dxshifted(i) & '0', 20); end if;
+         add_x(i)  <= add_x1(i) + add_x2(i);
          
-         case (offY) is
-            when "00" => add_y(i) <= (others => '0');
-            when "01" => add_y(i) <= resize(dyshifted(i), 20);
-            when "10" => add_y(i) <= resize(dyshifted(i) & '0', 20);
-            when "11" => add_y(i) <= resize(dyshifted(i) & '0', 20) + resize(dyshifted(i), 20);
-            when others => null;
-         end case;
+         add_y1(i) <= (others => '0');
+         if (offY(0) = '1') then add_y1(i) <= resize(dyshifted(i), 20); end if;
+         add_y2(i) <= (others => '0');
+         if (offY(1) = '1') then add_y2(i) <= resize(dyshifted(i) & '0', 20); end if;
+         add_y(i)  <= add_y1(i) + add_y2(i);
          
          add(i) <= resize(add_x(i), 21) + resize(add_y(i), 21);
          

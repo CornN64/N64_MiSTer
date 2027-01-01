@@ -116,7 +116,7 @@ architecture arch of PI is
    signal copycnt                : integer range 0 to 128;
    signal MaxBlockSize           : integer range 0 to 128;
    signal distEndOfRow           : integer range 0 to 2048;
-   signal distEndOfRowSave       : integer range 0 to 2048;
+   signal endOfRow               : std_logic;
    signal misAlignSave           : integer range 0 to 7;
       
    -- PI state machine  
@@ -141,6 +141,16 @@ architecture arch of PI is
    signal state                  : tState := IDLE;
    
    signal dma_rdramData          : std_logic_vector(15 downto 0) := (others => '0');   
+   
+   -- shared address decoding: CPU access in IDLE, DMA in all other states
+   signal range_addr             : unsigned(28 downto 0);
+   signal range_low              : std_logic; -- below 0x08000000
+   signal range_save             : std_logic; -- SRAM+FLASH
+   signal range_rom              : std_logic; -- game rom
+   signal address_save           : unsigned(26 downto 2);
+   signal address_rom            : unsigned(26 downto 1);
+   signal rom_next               : std_logic;
+   signal copy_more              : std_logic;
    
    signal writtenData            : std_logic_vector(31 downto 0) := (others => '0');   
    signal writtenTime            : integer range 0 to 200 := 0; 
@@ -186,6 +196,7 @@ architecture arch of PI is
    signal dd_direct_selected   : std_logic;
    signal dd_direct_dataRead   : std_logic_vector(31 downto 0);
    signal dd_direct_done       : std_logic;
+   signal dd_direct_nodata       : std_logic;
    signal dd_hold_pi           : std_logic;
    signal dd_dma_reg_selected  : std_logic;
    signal dd_dma_ipl_selected  : std_logic;
@@ -218,7 +229,7 @@ begin
    dd_dma_read_prepare <= '1' when state = DMA_READDD else '0';
    dd_dma_read_commit  <= '1' when state = DMA_READDD_DATA else '0';
    dd_dma_write        <= '1' when state = DMA_USERDRAM and dd_dma_reg_selected = '1' else '0';
-   dd_dma_ipl_start    <= '1' when state = COPYDMABLOCK and copycnt < blocklength and dd_dma_ipl_selected = '1' else '0';
+   dd_dma_ipl_start    <= '1' when state = COPYDMABLOCK and copy_more = '1' and dd_dma_ipl_selected = '1' else '0';
 
    dd_dma_dataWrite    <= dma_rdramData;
 
@@ -247,6 +258,7 @@ begin
       direct_selected  => dd_direct_selected,
       direct_dataRead  => dd_direct_dataRead,
       direct_done      => dd_direct_done,
+      direct_nodata    => dd_direct_nodata,
       dma_addr          => PI_CART_ADDR,
       dma_reg_selected => dd_dma_reg_selected,
       dma_ipl_selected => dd_dma_ipl_selected,
@@ -270,10 +282,26 @@ begin
 
    distEndOfRow <= 16#800# - to_integer(PI_DRAM_ADDR(10 downto 0));
 
-   PI_BSD_LAT <= PI_BSD_DOM2_LAT when (PI_CART_ADDR(28 downto 0) < 16#10000000#) else PI_BSD_DOM1_LAT;
-   PI_BSD_PWD <= PI_BSD_DOM2_PWD when (PI_CART_ADDR(28 downto 0) < 16#10000000#) else PI_BSD_DOM1_PWD;
-   PI_BSD_PGS <= PI_BSD_DOM2_PGS when (PI_CART_ADDR(28 downto 0) < 16#10000000#) else PI_BSD_DOM1_PGS;
-   PI_BSD_RLS <= PI_BSD_DOM2_RLS when (PI_CART_ADDR(28 downto 0) < 16#10000000#) else PI_BSD_DOM1_RLS;
+   PI_BSD_LAT <= PI_BSD_DOM2_LAT when (PI_CART_ADDR(28) = '0') else PI_BSD_DOM1_LAT;
+   PI_BSD_PWD <= PI_BSD_DOM2_PWD when (PI_CART_ADDR(28) = '0') else PI_BSD_DOM1_PWD;
+   PI_BSD_PGS <= PI_BSD_DOM2_PGS when (PI_CART_ADDR(28) = '0') else PI_BSD_DOM1_PGS;
+   PI_BSD_RLS <= PI_BSD_DOM2_RLS when (PI_CART_ADDR(28) = '0') else PI_BSD_DOM1_RLS;
+
+   range_addr   <= bus_cart_addr(28 downto 0) when (state = IDLE) else PI_CART_ADDR(28 downto 0);
+   range_low    <= '1' when (range_addr(28 downto 27) = "00") else '0';
+   range_save   <= '1' when (range_addr(28 downto 27) = "01") else '0';
+   range_rom    <= '1' when (range_addr(28) = '1' and range_addr(27 downto 0) < ('0' & cartSize)) else '0';
+   
+   -- save data is at 0x400000, without bits 16 and 15 for SRAM32
+   address_save(26 downto 17) <= "0000100000";
+   address_save(16 downto 15) <= "00" when (SAVETYPE = "011") else range_addr(16 downto 15);
+   address_save(14 downto  2) <= range_addr(14 downto 2);
+   
+   -- rom is at 0x1000000, CPU reads with address bit 1 set return the next halfword and the one after the next
+   rom_next     <= bus_cart_addr(1) when (state = IDLE) else '0';
+   address_rom  <= (range_addr(26 downto 2) & '1') + (to_unsigned(16#400000#, 25) & rom_next); -- bit 1 is only used for the carry
+   
+   copy_more    <= '1' when (copycnt < blocklength) else '0';
 
    PI_DRAM_pagemask <= 18x"3FFFC" when PI_BSD_PGS = 0  else
                        18x"3FFF8" when PI_BSD_PGS = 1  else
@@ -294,10 +322,25 @@ begin
 
    process (clk1x)
       variable blocklength_new : integer range 0 to 128;
-      variable count_new       : unsigned(24 downto 0);
+      variable misalign        : integer range 0 to 7;
+      -- operations on the DMA registers, each register has only one adder
+      variable dram_add        : unsigned(2 downto 0);
+      variable dram_align      : std_logic;
+      variable cart_next       : std_logic;
+      variable cart_add        : unsigned(1 downto 0);
+      variable len_load        : std_logic;
+      variable len_sub2        : std_logic;
+      variable len_sub128      : std_logic;
+      variable len_base        : unsigned(24 downto 0);
+      variable len_add         : unsigned(24 downto 0);
+      variable len_carry       : std_logic;
+      variable len_sum         : unsigned(25 downto 0);
+      variable slow_next       : std_logic;
+      variable slow_add        : unsigned(8 downto 0);
       variable writemask_new   : std_logic_vector(1 downto 0);
       variable dma_readData    : std_logic_vector(15 downto 0);
-      variable dma_fifoData    : std_logic_vector(15 downto 0);
+      variable cart_done       : std_logic;
+      variable cart_data       : std_logic_vector(31 downto 0);
 
    begin
       if rising_edge(clk1x) then
@@ -343,6 +386,16 @@ begin
             flash_offset            <= (others => '0');
  
          elsif (ce = '1') then
+         
+            dram_add   := "000";
+            dram_align := '0';
+            cart_next  := '0';
+            cart_add   := "10";
+            len_load   := '0';
+            len_sub2   := '0';
+            len_sub128 := '0';
+            slow_next  := '0';
+            slow_add   := (others => '0');
          
             bus_reg_done     <= '0';
             bus_reg_dataRead <= (others => '0');
@@ -411,7 +464,7 @@ begin
                      when x"00008" | x"0000C" => 
                         PI_STATUS_DMAbusy <= '1';
                         first128          <= '1';
-                        PI_LEN            <= resize(unsigned(bus_reg_dataWrite(23 downto 0)), 25) + to_unsigned(1, 25);      
+                        len_load          := '1';
                         MaxBlockSize      <= 128;
                         PI_DRAM_valid     <= '0';
                         rom_slow_cnt      <= (others => '0');
@@ -435,8 +488,22 @@ begin
             
             
             -- PI state machine
-            pi_bus_cart_done     <= '0';
-            pi_bus_cart_dataRead <= (others => '0');
+            cart_done := '0';
+            cart_data := std_logic_vector(bus_cart_addr(15 downto 0)) & std_logic_vector(bus_cart_addr(15 downto 0)); -- open bus is default
+            if (state = IDLE) then
+               if (range_save = '1' and SAVETYPE = "101") then
+                  if (bus_cart_addr(2) = '0') then
+                     cart_data := flash_statusword(63 downto 32);
+                  else
+                     cart_data := flash_statusword(31 downto 0);
+                  end if;
+               end if;
+               if (range_rom = '1' and cartAvailable = '1') then
+                  cart_data := writtenData; -- only used while IO is busy
+               end if;
+            else
+               cart_data := sdram_dataRead(7 downto 0) & sdram_dataRead(15 downto 8) & sdram_dataRead(23 downto 16) & sdram_dataRead(31 downto 24);
+            end if;
             sdram_request     <= '0';
             rdram_request     <= '0';
             
@@ -463,49 +530,34 @@ begin
                      null;
                   elsif (bus_cart_read_latched = '1') then
                      bus_cart_read_latched <= '0';
-                     pi_bus_cart_dataRead  <= std_logic_vector(bus_cart_addr(15 downto 0)) & std_logic_vector(bus_cart_addr(15 downto 0)); -- open bus is default
 
                      if (dd_direct_selected = '1') then
                         null;
-                     elsif (bus_cart_addr(28 downto 0) < 16#08000000#) then
-                        pi_bus_cart_done <= '1';
-                     elsif (bus_cart_addr(28 downto 0) < 16#10000000#) then -- SRAM+FLASH                          
+                     elsif (range_low = '1') then
+                        cart_done := '1';
+                     elsif (range_save = '1') then -- SRAM+FLASH                          
                         if (SAVETYPE = "011" or SAVETYPE = "100") then
                            state         <= READSRAM;
                            sdram_request <= '1';
                            sdram_rnw     <= '1';
-                           if (SAVETYPE = "011") then
-                              sdram_address <= (11x"0" & bus_cart_addr(14 downto 2) & "00") + to_unsigned(16#400000#, 27);
-                           else
-                              sdram_address <= (9x"0" &  bus_cart_addr(16 downto 2) & "00") + to_unsigned(16#400000#, 27);
-                           end if;
+                           sdram_address <= address_save & "00";
                         elsif (SAVETYPE = "101") then
-                           pi_bus_cart_done     <= '1';
-                           if (bus_cart_addr(2) = '0') then
-                              pi_bus_cart_dataRead <= flash_statusword(63 downto 32);
-                           else
-                              pi_bus_cart_dataRead <= flash_statusword(31 downto 0);
-                           end if;
+                           cart_done     := '1';
                         else 
-                           pi_bus_cart_done <= '1';
+                           cart_done := '1';
                         end if;
-                     elsif (bus_cart_addr(28 downto 0) < (16#10000000# + to_integer(cartSize)) and cartAvailable = '1') then -- game rom
+                     elsif (range_rom = '1' and cartAvailable = '1') then -- game rom
                         if (PI_STATUS_IObusy = '1') then
                            PI_STATUS_IObusy  <= '0';
-                           pi_bus_cart_dataRead <= writtenData;
-                           pi_bus_cart_done     <= '1';
+                           cart_done     := '1';
                         else
                            state         <= READROM;
                            sdram_request <= '1';
                            sdram_rnw     <= '1';
-                           if (bus_cart_addr(1) = '1') then
-                              sdram_address <= (bus_cart_addr(26 downto 2) & "10") + to_unsigned(16#1000004#, 27);
-                           else
-                              sdram_address <= (bus_cart_addr(26 downto 2) & "00") + to_unsigned(16#1000000#, 27);
-                           end if;
+                           sdram_address <= address_rom(26 downto 2) & bus_cart_addr(1) & '0';
                         end if;
                      else
-                        pi_bus_cart_done <= '1';
+                        cart_done := '1';
                      end if;
                      
                   elsif (bus_cart_write_latched = '1') then
@@ -524,9 +576,9 @@ begin
 
                      if (dd_direct_selected = '1') then
                         null;
-                     elsif (bus_cart_addr(28 downto 0) < 16#08000000#) then
-                        pi_bus_cart_done <= '1';
-                     elsif (bus_cart_addr(28 downto 0) < 16#10000000#) then -- SRAM+FLASH  
+                     elsif (range_low = '1') then
+                        cart_done := '1';
+                     elsif (range_save = '1') then -- SRAM+FLASH  
                         if (SAVETYPE = "011" or SAVETYPE = "100") then
                            change_sram      <= '1';
                            state            <= WRITESRAM;
@@ -534,13 +586,9 @@ begin
                            sdram_rnw        <= '0';
                            sdram_dataWrite  <= byteswap32(bus_cart_dataWrite);
                            sdram_writeMask  <= "1111";
-                           if (SAVETYPE = "011") then
-                              sdram_address <= (11x"0" & bus_cart_addr(14 downto 2) & "00") + to_unsigned(16#400000#, 27);
-                           else
-                              sdram_address <= (9x"0" &  bus_cart_addr(16 downto 2) & "00") + to_unsigned(16#400000#, 27);
-                           end if;
+                           sdram_address <= address_save & "00";
                         elsif (SAVETYPE = "101") then
-                           pi_bus_cart_done <= '1';
+                           cart_done := '1';
                            if (bus_cart_addr(26 downto 0) /= 0) then
                               case (bus_cart_dataWrite(31 downto 24)) is
                                  when x"4B" => -- set erase offset
@@ -559,7 +607,7 @@ begin
                                  
                                  when x"D2" => -- execute
                                     if (flashState = FLASHERASE or flashState = FLASHWRITE) then
-                                       pi_bus_cart_done     <= '0';
+                                       cart_done     := '0';
                                        state             <= WRITEFLASH;
                                     end if;
                                  
@@ -575,53 +623,43 @@ begin
                               end case;
                            end if;
                         else
-                           pi_bus_cart_done <= '1';
+                           cart_done := '1';
                         end if;
                      else
-                        pi_bus_cart_done <= '1';
+                        cart_done := '1';
                      end if;
                      
                   elsif (PI_STATUS_DMAbusy = '1') then
                      
                      if (PI_LEN > 0) then
                      
+                        -- writes to RDRAM end at the 128 byte block and at the end of the RDRAM row
+                        misalign        := 0;
+                        blocklength_new := 128;
                         if (dmaIsWrite = '1') then
-                        
-                           state <= COPYDMABLOCK;
-                           
-                           blocklength_new := MaxBlockSize - to_integer(PI_DRAM_ADDR(2 downto 0));
+                           state           <= COPYDMABLOCK;
+                           slow_next       := '1';
+                           slow_add        := to_unsigned(28, 9);
+                           misalign        := to_integer(PI_DRAM_ADDR(2 downto 0));
+                           blocklength_new := MaxBlockSize - misalign;
                            if (distEndOfRow < blocklength_new) then
                               blocklength_new := distEndOfRow;
                            end if;
-                           if (PI_LEN < blocklength_new) then
-                              blocklength_new := to_integer(PI_LEN);
-                           end if;
-                           
-                           maxram           <= blocklength_new - to_integer(PI_DRAM_ADDR(2 downto 0));
-                           blocklength      <= blocklength_new;
-                           copycnt          <= 0;
-                           distEndOfRowSave <= distEndOfRow;
-                           misAlignSave     <= to_integer(PI_DRAM_ADDR(2 downto 0));
-                           rom_slow_sum     <= rom_slow_sum + 28;
-                           
-                        else 
+                        else
+                           state           <= DMA_READRDRAM;
+                           len_sub128      := '1';
+                        end if;
+                        if (PI_LEN < blocklength_new) then
+                           blocklength_new := to_integer(PI_LEN(6 downto 0));
+                        end if;
                         
-                           state <= DMA_READRDRAM;
-                           
-                           blocklength_new := 128;
-                           if (PI_LEN < 128) then
-                              blocklength_new := to_integer(PI_LEN);
-                           end if;
-                           count_new := PI_LEN - blocklength_new;
-                           if (count_new(0) = '1') then 
-                              count_new := count_new + 1;
-                           end if;
-                              
-                           maxram       <= blocklength_new;
-                           blocklength  <= blocklength_new;
-                           PI_LEN       <= count_new;
-                           copycnt      <= 0;
-                           
+                        maxram       <= blocklength_new - misalign;
+                        blocklength  <= blocklength_new;
+                        copycnt      <= 0;
+                        misAlignSave <= misalign;
+                        endOfRow     <= '0';
+                        if (distEndOfRow < 8) then
+                           endOfRow  <= '1';
                         end if;
                            
                      elsif (PIfifo_empty = '1' and (FASTROM = '1' or (rom_slow_cnt >= rom_slow_sum))) then
@@ -637,21 +675,19 @@ begin
                when READROM =>
                   if (sdram_done = '1') then
                      state             <= IDLE;
-                     pi_bus_cart_dataRead <= sdram_dataRead(7 downto 0) & sdram_dataRead(15 downto 8) & sdram_dataRead(23 downto 16) & sdram_dataRead(31 downto 24);
-                     pi_bus_cart_done     <= '1';
+                     cart_done     := '1';
                   end if;
                   
                when READSRAM => 
                   if (sdram_done = '1') then
                      state             <= IDLE;
-                     pi_bus_cart_dataRead <= sdram_dataRead(7 downto 0) & sdram_dataRead(15 downto 8) & sdram_dataRead(23 downto 16) & sdram_dataRead(31 downto 24);
-                     pi_bus_cart_done     <= '1';
+                     cart_done     := '1';
                   end if;               
                   
                when WRITESRAM => 
                   if (sdram_done = '1') then
                      state             <= IDLE;
-                     pi_bus_cart_done     <= '1';
+                     cart_done     := '1';
                   end if;
                   
                when WRITEFLASH =>
@@ -661,7 +697,7 @@ begin
                   sdram_request     <= '1';
                   sdram_rnw         <= '0';
                   sdram_writeMask   <= "1111";
-                  sdram_address     <= (10x"0" & flash_offset & unsigned(flash_addrB) & "00") + to_unsigned(16#400000#, 27);
+                  sdram_address     <= "0000100000" & flash_offset & unsigned(flash_addrB) & "00";
                   if (flashState = FLASHWRITE) then
                      sdram_dataWrite <= flash_DataOutB;
                   else
@@ -672,21 +708,22 @@ begin
                   if (sdram_done = '1') then
                      if (flash_addrB = 5x"0") then
                         state           <= IDLE;
-                        pi_bus_cart_done   <= '1';
+                        cart_done   := '1';
                      else
                         state           <= WRITEFLASH;
                      end if;
                   end if;
             
                when COPYDMABLOCK =>
-                  if (copycnt < blocklength) then
+                  if (copy_more = '1') then
                      state         <= DMA_READCART;
                      sdram_request <= '1';
                      sdram_rnw     <= '1';
 
                      dma_isflashread <= '0';
 
-                     rom_slow_sum <= rom_slow_sum + to_integer(PI_BSD_PWD) + to_integer(PI_BSD_RLS) + 2;
+                     slow_next := '1';
+                     slow_add  := ('0' & PI_BSD_PWD) + ("" & PI_BSD_RLS) + 2;
 
                      if (dd_dma_reg_selected = '1') then -- DD registers
                         state         <= DMA_READDD;
@@ -695,19 +732,15 @@ begin
                         -- Source the IPL aperture from the dedicated DDR copy, not SDRAM.
                         state         <= DMA_READCART;
                         sdram_request <= '0';
-                     elsif (PI_CART_ADDR(28 downto 0) < 16#08000000#) then
+                     elsif (range_low = '1') then
                         null;
-                     elsif (PI_CART_ADDR(28 downto 0) < 16#10000000#) then -- SRAM+FLASH  
-                        if (SAVETYPE = "011") then
-                           sdram_address <= (11x"0" & PI_CART_ADDR(14 downto 1) & '0') + to_unsigned(16#400000#, 27);
-                        else
-                           sdram_address <= (9x"0" &  PI_CART_ADDR(16 downto 1) & '0') + to_unsigned(16#400000#, 27);
-                        end if;
+                     elsif (range_save = '1') then -- SRAM+FLASH  
+                        sdram_address <= address_save & PI_CART_ADDR(1) & '0';
                         if (SAVETYPE = "101") then
                            dma_isflashread <= '1';
                         end if;  
-                     elsif (PI_CART_ADDR(28 downto 0) < (16#10000000# + to_integer(cartSize))) then -- game rom
-                        sdram_address <= (PI_CART_ADDR(26 downto 1) & '0') + to_unsigned(16#1000000#, 27);
+                     elsif (range_rom = '1') then -- game rom
+                        sdram_address <= address_rom(26 downto 2) & PI_CART_ADDR(1) & '0';
                      else
                         --report "Openbus DMA read not implemented" severity failure;
                         error_PI      <= '1';
@@ -715,9 +748,9 @@ begin
                   elsif (PIfifo_nearfull = '0') then
                      state        <= IDLE;
                      first128     <= '0';
-                     PI_DRAM_ADDR <= PI_DRAM_ADDR + 7;
-                     PI_DRAM_ADDR(2 downto 0) <= "000";
-                     if (distEndOfRowSave < 8) then
+                     dram_add     := "111";
+                     dram_align   := '1';
+                     if (endOfRow = '1') then
                         MaxBlockSize <= 128 - misAlignSave;
                      else
                         MaxBlockSize <= 128;
@@ -735,86 +768,31 @@ begin
                when DMA_READDD_WAIT =>
                   state <= DMA_READDD_DATA;
 
-               when DMA_READDD_DATA =>
-                  state        <= COPYDMABLOCK;
-                  PIfifo_Din(84 downto 64)   <= std_logic_vector(PI_DRAM_ADDR(23 downto 3));
-
-                  copycnt      <= copycnt + 2;
-                  PI_CART_ADDR <= PI_CART_ADDR + 2;
-                  if (PI_LEN > 2) then
-                     PI_LEN    <= PI_LEN - 2;
-                  else
-                     PI_LEN    <= (others => '0');
-                  end if;
-
-                  if (PI_DRAM_valid = '0' or ((PI_DRAM_ADDR(17 downto 0) and PI_DRAM_pagemask) /= (PI_DRAM_page and PI_DRAM_pagemask))) then
-                     PI_DRAM_page  <= PI_DRAM_ADDR(17 downto 0);
-                     rom_slow_sum  <= rom_slow_sum + to_integer(PI_BSD_LAT);
-                     PI_DRAM_valid <= '1';
-                  end if;
-
-                  writemask_new := "00";
-                  if (copycnt < maxram) then
-                     writemask_new(0) := '1';
-                     writemask_new(1) := '1';
-                  end if;
-                  if (first128 = '1' and blocklength < 127 - misAlignSave) then
-                     if (copycnt >= maxram - 1) then
-                        writemask_new(1) := '0';
-                     end if;
-                  end if;
-
-                  if (writemask_new(0) = '1') then
-                     PIfifo_Wr   <= '1';
-                  end if;
-
-                  if (writemask_new(1) = '1') then
-                     PI_DRAM_ADDR <= PI_DRAM_ADDR + 2;
-                  elsif (writemask_new(0) = '1') then
-                     PI_DRAM_ADDR <= PI_DRAM_ADDR + 1;
-                  end if;
-
-                  if (PI_DRAM_ADDR(0) = '1' and writemask_new /= "00") then
-                     report "Unaligned PI DMA write" severity failure;
-                  end if;
-
-                  dma_fifoData := dd_dma_dataRead;
-
-                  case (PI_DRAM_ADDR(2 downto 1)) is
-                     when "00" => PIfifo_Din(15 downto  0) <= dma_fifoData; PIfifo_Din(92 downto 85) <= "000000" & writemask_new;
-                     when "01" => PIfifo_Din(31 downto 16) <= dma_fifoData; PIfifo_Din(92 downto 85) <= "0000" & writemask_new & "00";
-                     when "10" => PIfifo_Din(47 downto 32) <= dma_fifoData; PIfifo_Din(92 downto 85) <= "00" & writemask_new & "0000";
-                     when "11" => PIfifo_Din(63 downto 48) <= dma_fifoData; PIfifo_Din(92 downto 85) <= writemask_new & "000000";
-                     when others => null;
-                  end case;
-
-               when DMA_READCART =>
-                  if ((dd_dma_ipl_selected = '0' and sdram_done = '1') or dd_dma_ipl_done = '1') then
+               when DMA_READDD_DATA | DMA_READCART =>
+                  if (state = DMA_READDD_DATA or (dd_dma_ipl_selected = '0' and sdram_done = '1') or dd_dma_ipl_done = '1') then
 
                      state        <= COPYDMABLOCK;
                      PIfifo_Din(84 downto 64)   <= std_logic_vector(PI_DRAM_ADDR(23 downto 3));
                   
                      copycnt      <= copycnt + 2;
-                     PI_CART_ADDR <= PI_CART_ADDR + 2;
-                     if (PI_LEN > 2) then
-                        PI_LEN    <= PI_LEN - 2;
-                     else
-                        PI_LEN    <= (others => '0');
-                     end if;
+                     cart_next    := '1';
+                     len_sub2     := '1';
                      
                      if (PI_DRAM_valid = '0' or ((PI_DRAM_ADDR(17 downto 0) and PI_DRAM_pagemask) /= (PI_DRAM_page and PI_DRAM_pagemask))) then
                         PI_DRAM_page  <= PI_DRAM_ADDR(17 downto 0);
-                        rom_slow_sum  <= rom_slow_sum + to_integer(PI_BSD_LAT);
+                        slow_next     := '1';
+                        slow_add      := '0' & PI_BSD_LAT;
                         PI_DRAM_valid <= '1';
                      end if;
                      
+                     -- copycnt is always even, so only one byte is left when copycnt + 1 = maxram
                      writemask_new := "00";
                      if (copycnt < maxram) then
                         writemask_new(0) := '1';
                         writemask_new(1) := '1';
                      end if;
                      if (first128 = '1' and blocklength < 127 - misAlignSave) then
-                        if (copycnt >= maxram - 1) then 
+                        if (copycnt + 1 = maxram) then 
                            writemask_new(1) := '0';
                         end if;
                      end if;
@@ -824,16 +802,18 @@ begin
                      end if;
                      
                      if (writemask_new(1) = '1') then
-                        PI_DRAM_ADDR <= PI_DRAM_ADDR + 2;
+                        dram_add := "010";
                      elsif (writemask_new(0) = '1') then
-                        PI_DRAM_ADDR <= PI_DRAM_ADDR + 1;
+                        dram_add := "001";
                      end if;
                      
                      if (PI_DRAM_ADDR(0) = '1' and writemask_new /= "00") then
                         report "Unaligned PI DMA write" severity failure;  
                      end if;
                      
-                     if (dd_dma_ipl_done = '1') then
+                     if (state = DMA_READDD_DATA) then
+                        dma_readData := dd_dma_dataRead;
+                     elsif (dd_dma_ipl_done = '1') then
                         -- IPL aperture sourced from the DDR copy: raw big-endian
                         -- halfword selected by the cart address, matching the
                         -- byte-copy semantics of the SDRAM cartridge DMA path.
@@ -873,17 +853,17 @@ begin
                   end if;
                   
                when DMA_READRDRAM =>
-                  if (copycnt < blocklength) then
+                  if (copy_more = '1') then
                      state            <= DMA_WAITRDRAM;
                      rdram_request   <= '1';
                      rdram_rnw       <= '1';
                      rdram_address   <= "0000" & PI_DRAM_ADDR(23 downto 3) & "000";
                   else
                      state <= IDLE;
-                     PI_DRAM_ADDR <= PI_DRAM_ADDR + 7;
-                     PI_DRAM_ADDR(2 downto 0) <= "000";
-                     PI_CART_ADDR <= PI_CART_ADDR + 1;
-                     PI_CART_ADDR(0) <= '0';
+                     dram_add   := "111";
+                     dram_align := '1';
+                     cart_next  := '1';
+                     cart_add   := "00";
                   end if;
 
                when DMA_WAITRDRAM =>
@@ -908,24 +888,20 @@ begin
                      sdram_writeMask  <= "0011";
                   end if;
                   
-                  if (SAVETYPE = "011") then
-                     sdram_address <= (11x"0" & PI_CART_ADDR(14 downto 2) & "00") + to_unsigned(16#400000#, 27);
-                  else
-                     sdram_address <= (9x"0" &  PI_CART_ADDR(16 downto 2) & "00") + to_unsigned(16#400000#, 27);
-                  end if;
+                  sdram_address <= address_save & "00";
                   
                   flash_addrA <= std_logic_vector(PI_CART_ADDR(6 downto 1));
                   
                   state   <= DMA_READRDRAM;
                   copycnt <= copycnt + 2;
-                  PI_DRAM_ADDR <= PI_DRAM_ADDR + 2;
-                  PI_CART_ADDR <= PI_CART_ADDR + 2;
+                  dram_add  := "010";
+                  cart_next := '1';
                      
                   if (dd_dma_reg_selected = '1') then -- DD registers
                      null;
-                  elsif (PI_CART_ADDR(28 downto 0) < 16#08000000#) then
+                  elsif (range_low = '1') then
                      null;
-                  elsif (PI_CART_ADDR(28 downto 0) < 16#10000000#) then -- SRAM+FLASH  
+                  elsif (range_save = '1') then -- SRAM+FLASH  
                      if (SAVETYPE = "011" or SAVETYPE = "100") then
                         change_sram   <= '1';
                         state         <= DMA_WAITSDRAM;
@@ -934,7 +910,7 @@ begin
                      elsif (SAVETYPE = "101") then
                         flash_wrenA <= '1';
                      end if;
-                  elsif (PI_CART_ADDR(28 downto 0) < (16#10000000# + to_integer(cartSize))) then -- game rom
+                  elsif (range_rom = '1') then -- game rom
                      report "Cart DMA write not implemented" severity failure;
                      error_PI      <= '1';
                   else
@@ -952,9 +928,52 @@ begin
                   
             end case;
 
+            -- DMA registers, the state machine has priority over register writes
+            if (dram_add /= "000") then
+               PI_DRAM_ADDR <= PI_DRAM_ADDR + dram_add;
+               if (dram_align = '1') then
+                  PI_DRAM_ADDR(2 downto 0) <= "000";
+               end if;
+            end if;
+            
+            if (cart_next = '1') then
+               PI_CART_ADDR <= PI_CART_ADDR + cart_add;
+            end if;
+            
+            len_base  := PI_LEN;
+            len_add   := (others => '1'); -- -2
+            len_add(0) := '0';
+            len_carry := '0';
+            if (len_sub128 = '1') then -- -128, rounded up to a multiple of 2
+               len_add(6 downto 1) := (others => '0');
+               len_carry           := PI_LEN(0);
+            elsif (len_sub2 = '0') then
+               len_base  := '0' & unsigned(bus_reg_dataWrite(23 downto 0));
+               len_add   := (others => '0');
+               len_carry := '1';
+            end if;
+            if (len_load = '1' or len_sub2 = '1' or len_sub128 = '1') then
+               len_sum := (len_base & '1') + (len_add & len_carry);
+               PI_LEN  <= len_sum(25 downto 1);
+               if ((len_sub2 = '1' and PI_LEN <= 2) or (len_sub128 = '1' and PI_LEN < 128)) then
+                  PI_LEN <= (others => '0');
+               end if;
+            end if;
+            
+            if (slow_next = '1') then
+               rom_slow_sum <= rom_slow_sum + slow_add;
+            end if;
+
             if (dd_direct_done = '1') then
-               pi_bus_cart_dataRead <= dd_direct_dataRead;
-               pi_bus_cart_done <= '1';
+               cart_data := dd_direct_dataRead;
+               cart_done := '1';
+            end if;
+            
+            -- must be zero without an answer and is zero for writes, the data of all bus modules is combined with or
+            pi_bus_cart_done     <= cart_done;
+            pi_bus_cart_dataRead <= cart_data;
+            if (cart_done = '0' or dd_direct_nodata = '1' or (dd_direct_done = '0' and (state = WRITESRAM or state = WAITFLASH or (state = IDLE and bus_cart_read_latched = '0' and bus_cart_write_latched = '1')))) then
+               pi_bus_cart_dataRead <= (others => '0');
             end if;
 
          end if;

@@ -21,7 +21,6 @@ entity RDP_TexSingle is
       settings_otherModes  : in  tsettings_otherModes;
       settings_Convert     : in  tsettings_Convert;
       settings_tile_1      : in  tsettings_tile;      
-      settings_tile_2      : in  tsettings_tile;      
       
       data4                : in  unsigned(3 downto 0);
       data8                : in  unsigned(7 downto 0);

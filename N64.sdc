@@ -20,8 +20,8 @@ set_false_path -from [get_clocks {emu|pll2|pll2_inst|altera_pll_i|cyclonev_pll|c
 # The issue logic stalls for any instruction reading a register that is still to be written, so a new value is used at the earliest 
 # one full clk1x cycle after the write -> ignore the half cycle relation. Must be revisited when the vector stall rules in RSP_core are changed.
 # All registers in RSP_core are included, because the fitter moves the decode registers into the DSP blocks and through logic, which changes their names.
-set_multicycle_path -setup -start 2 -from [get_registers {*|RSP_core:iRSP_core|RamMLAB:*gVectorRegs*}] -to [get_registers {*|RSP_core:iRSP_core|*}]
-set_multicycle_path -hold  -start 1 -from [get_registers {*|RSP_core:iRSP_core|RamMLAB:*gVectorRegs*}] -to [get_registers {*|RSP_core:iRSP_core|*}]
+set_multicycle_path -setup -start 2 -from [get_registers {*|RSP_core:iRSP_core|RamMLAB_be:*gVectorRegs*}] -to [get_registers {*|RSP_core:iRSP_core|*}]
+set_multicycle_path -hold  -start 1 -from [get_registers {*|RSP_core:iRSP_core|RamMLAB_be:*gVectorRegs*}] -to [get_registers {*|RSP_core:iRSP_core|*}]
 
 # DDR3Mux takes over data from clk1x only in the middle of the clk1x cycle, never at the common clock edge:
 # - fifos: write enable is masked with clk2xIndex

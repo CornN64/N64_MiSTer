@@ -206,6 +206,7 @@ architecture arch of RDP is
 
    -- Command Eval    
    signal settings_poly             : tsettings_poly;
+   signal polyInit                  : tpolyInit;
    signal poly_start                : std_logic;
    signal poly_loading_mode         : std_logic;
    signal poly_done                 : std_logic;
@@ -837,6 +838,7 @@ begin
       poly_done               => poly_done,       
       writePixelsDone         => writePixelsDone,       
       settings_poly           => settings_poly,       
+      polyInit                => polyInit,
       poly_start              => poly_start,     
       poly_loading_mode       => poly_loading_mode,     
       sync_full               => commandSyncFull,     
@@ -955,6 +957,7 @@ begin
       stall_raster            => stall_raster,
                               
       settings_poly           => settings_poly,      
+      polyInit                => polyInit,
       settings_scissor        => settings_scissor,   
       settings_Z              => settings_Z,   
       settings_otherModes     => settings_otherModes, 

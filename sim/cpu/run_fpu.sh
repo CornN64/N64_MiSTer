@@ -1,7 +1,7 @@
 #!/bin/bash
-# Runs the reference FPU and the current FPU in lockstep. usage: run_fpu.sh [operations] [seeds...]     default: 6000 1 2 3 4
+# Runs the reference FPU and the current FPU in lockstep. usage: run_fpu.sh [operations] [seeds...]     default: 20000 1 2 3 4
 set -e
-OPS=${1:-6000}; shift $(($# < 1 ? $# : 1)); [ $# -gt 0 ] || set -- 1 2 3 4
+OPS=${1:-20000}; shift $(($# < 1 ? $# : 1)); [ $# -gt 0 ] || set -- 1 2 3 4
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd); RTL=${RTL:-$ROOT/rtl}; REF=${REF:-5725381}
 export PATH="${MODELSIM:-/c/intelFPGA/20.1/modelsim_ase/win32aloem}:$PATH"
 B="$HERE/build/${NAME:-fpu}"; rm -rf "$B"; mkdir -p "$B/ref"; cd "$B"
